@@ -1,6 +1,7 @@
 #include <atomic>
 #include <exception>
 #include "Flags.hpp"
+#include "indep/inc/CustomControls.hpp"
 #include "Race.hpp"
 #include "CarMover.hpp"
 #ifdef __SWITCH__
@@ -761,6 +762,11 @@ struct ApplicationRuntime::Storage {
             const auto* session=Session();
             const bool race=session && session->state!=RC_STATE_NONE;
             debugRaceInputStep=race ? debugRaceInputStep+1:-1;
+            // Custom controls re-route only while the player drives (no menu or
+            // pause screen on top), the same condition as the Switch layout swap.
+            controls::SetDriving(session && (session->state==RC_STATE_PRE_RACE ||
+                session->state==RC_STATE_RACE_IN_PROGRESS) &&
+                (!screens.active || !screens.active->screen || screens.active->screen->screenId==-1));
         }
         host.BeginInputStep(simulationClock.Deadline());
         const auto result=joystickGenerateEvents(input,samples,joylog,replay,clock,demo);

@@ -2,6 +2,7 @@
 #include "indep/inc/Flags.hpp"
 namespace hp2 {extern int debugDemoTrack;extern std::atomic<int> debugDemoStarted;}
 #include "indep/inc/CarDriver.hpp"
+#include "indep/inc/CustomControls.hpp"
 #include "indep/inc/EasterEggs.hpp"
 #include "indep/inc/Flags.hpp"
 #include "bware/inc/bWare.hpp"
@@ -1280,6 +1281,36 @@ int32_t WindowsInputDevice::ReadInput(int32_t port,JoystickControls& destination
         static unsigned steps=0;++steps;
         state.connected=true;
         if(steps<autoPad[2] && steps%autoPad[0]<autoPad[1])SetButton(state,Ps2Button::Cross,true);
+    }
+    // Test aid: HP2_PADSCRIPT="step:button ..." holds a button on port 0 for
+    // 6 logical input steps from each listed step (menu/race walkthroughs).
+    static const auto padScript=[] {
+        std::vector<std::pair<unsigned,Ps2Button>> value;
+        if(const char* text=std::getenv("HP2_PADSCRIPT")) {
+            static const std::pair<const char*,Ps2Button> names[]{{"cross",Ps2Button::Cross},{"circle",Ps2Button::Circle},
+                {"square",Ps2Button::Square},{"triangle",Ps2Button::Triangle},{"up",Ps2Button::Up},{"down",Ps2Button::Down},
+                {"left",Ps2Button::Left},{"right",Ps2Button::Right},{"start",Ps2Button::Start},{"select",Ps2Button::Select},
+                {"l1",Ps2Button::L1},{"r1",Ps2Button::R1}};
+            unsigned step{};char name[16]{};int used{};
+            while(std::sscanf(text," %u:%15[a-z0-9]%n",&step,name,&used)==2) {
+                for(const auto& [n,b]:names)if(!std::strcmp(n,name))value.emplace_back(step,b);
+                text+=used;
+            }
+        }
+        return value;
+    }();
+    if(port==0 && !padScript.empty()) {
+        static unsigned steps=0;++steps;state.connected=true;
+        for(const auto& [at,button]:padScript)if(steps>=at && steps<at+6)SetButton(state,button,true);
+    }
+    if(port==0) {
+        // Custom controls: settings beside the executable, in Saves.
+        static const bool customReady=[] {
+            wchar_t module[MAX_PATH]{};GetModuleFileNameW(nullptr,module,MAX_PATH);
+            const auto path=(std::filesystem::path(module).parent_path()/"Saves"/"controls.cfg").string();
+            hp2::controls::Initialize(path.c_str(),0xffffu);return true;
+        }();
+        (void)customReady;hp2::controls::Apply(state);
     }
     if(!state.connected)return 0;
     destination=NativeScannerControls(state);return 1;
