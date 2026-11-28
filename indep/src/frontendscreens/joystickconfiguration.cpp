@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <list>
 #include <memory>
 #include <string>
 
@@ -139,6 +140,21 @@ const char* CustomCaptureFormat(const MainMenuScreenServices& s)
         "Tryck p\xe5 den nya knappen f\xf6r %s. START f\xf6r att avbryta."};
     return text[CurrentLanguage(s)];
 }
+// Custom's button hints beside the authored "Help" hint.
+const char* CustomResetName(const MainMenuScreenServices& s)
+{
+    static constexpr const char* names[]={"Reset","Réinit.","Zurücksetzen","Ripristina","Restablecer","Återställ"};
+    return names[CurrentLanguage(s)];
+}
+const char* CustomChangeName(const MainMenuScreenServices& s)
+{
+    static constexpr const char* names[]={"Change","Modifier","Ändern","Cambia","Cambiar","Ändra"};
+    return names[CurrentLanguage(s)];
+}
+constexpr std::uint32_t HelpHintKey=0x6eb9985du;
+constexpr std::uint32_t HelpGlyphFont=0xb85de386u;
+constexpr std::uint32_t HelpLabelLanguage=12000u;
+constexpr std::array<std::uint32_t,4> HintKeys{0xc0570001u,0xc0570002u,0xc0570003u,0xc0570004u};
 void ControllerPicture(MainMenuScreenServices& s,std::uint32_t screen,std::int32_t configuration)
 {
     std::array<char,32> name{};std::snprintf(name.data(),name.size(),"CONTROLLER%d",configuration);
@@ -159,6 +175,7 @@ public:
         customShown_=customSaved_=customOffered_ && controls::Enabled();
         route_=controls::CurrentRoute();
         if(customShown_)UseCustomBase();
+        if(customOffered_)BuildHints();
     }
     ~JoystickConfigScreen()
     {
@@ -166,6 +183,12 @@ public:
         SafeDismissPopup(s_,capturePopup_,CustomCapturePopup);
         customShown_=false;FitConfigurationName();
         for(const auto& column:CustomRows)for(const auto& row:column)s_.ui->resources->SetTextColor(screen_,row.label,LabelColor);
+        // Unlink the added hint objects before the screen package can go.
+        for(auto& hint:hints_) {
+            hint.DeleteFlailerStrip();
+            if(hint.next)hint.next->previous=hint.previous;
+            if(hint.previous)hint.previous->next=hint.next;
+        }
     }
     void HandleScreenCallback(ScreenMessage message,ScreenCallbackData& data);
     static void ScreenCallBack(ScreenMessage message,ScreenCallbackData* data);
@@ -288,6 +311,69 @@ private:
         return value;
     }
     void DrawScreen();
+    // Port addition: "[] Reset" and "X Change" hints after the authored
+    // "O Help", as copies of its glyph and label objects.
+    void BuildHints()
+    {
+        auto& resources=*s_.ui->resources;auto* target=resources.FindScreen(screen_);
+        if(!target)return;
+        for(auto* object=target->objects.next;object && object!=&target->objects;object=object->next) {
+            if(object->key!=HelpHintKey || object->kind!=1)continue;
+            auto* text=static_cast<FlailerTextChunk*>(object);
+            if(text->fontKey==HelpGlyphFont && !helpGlyph_)helpGlyph_=text;
+            else if(text->languageId==HelpLabelLanguage && !helpLabel_)helpLabel_=text;
+        }
+        if(!helpGlyph_ || !helpLabel_)return;
+        for(std::size_t index=0;index<HintKeys.size();++index) {
+            hints_.push_back(index%2?*helpLabel_:*helpGlyph_);auto& hint=hints_.back();
+            hint.strip=nullptr;hint.next=hint.previous=nullptr;
+            hint.key=HintKeys[index];hint.visible=0;hint.name.fill(0);
+            hint.languageId=0;hint.textCapacity=24;hint.ownedText.assign(hint.textCapacity+1,char{});
+            hint.text=hint.ownedText.data();
+            hint.next=&target->objects;hint.previous=target->objects.previous;
+            hint.previous->next=&hint;target->objects.previous=&hint;
+        }
+    }
+    void DrawHints()
+    {
+        if(hints_.size()!=HintKeys.size())return;
+        auto& resources=*s_.ui->resources;
+        const bool shown=customShown_ && helpGlyph_->visible && helpLabel_->visible;
+        const bool change=shown && row_>=0;
+        const float gap=helpLabel_->topLeftX-helpGlyph_->topLeftX;
+        float x=helpLabel_->topLeftX+resources.ScaledTextWidth(*helpLabel_,s_.ui->language)+gap;
+        const std::array<const char*,2> names{CustomResetName(s_),CustomChangeName(s_)};
+        const std::array<std::uint32_t,2> glyphs{controls::GlyphFor(controls::Ps2Button::Square),
+            controls::GlyphFor(controls::Ps2Button::Cross)};
+        auto hint=hints_.begin();
+        for(std::size_t index=0;index<names.size();++index) {
+            auto& glyph=*hint++;auto& label=*hint++;
+            const bool visible=index==0?shown:change;
+            resources.SetObjectVisibility(screen_,glyph.key,visible?1:0);
+            resources.SetObjectVisibility(screen_,label.key,visible?1:0);
+            if(!visible)continue;
+            resources.Printf(screen_,glyph.key,"%c",static_cast<int>(glyphs[index]));
+            resources.Printf(screen_,label.key,"%s",names[index]);
+            glyph.SetTopLeftX(x);glyph.SetTopLeftY(helpGlyph_->topLeftY);
+            label.SetTopLeftX(x+gap);label.SetTopLeftY(helpLabel_->topLeftY);
+            glyph.SetAlpha(helpGlyph_->GetAlpha());label.SetAlpha(helpLabel_->GetAlpha());
+            x+=gap+resources.ScaledTextWidth(label,s_.ui->language)+gap;
+        }
+    }
+    void TickReset()
+    {
+        // Square resets Custom to preset A. Raw buttons: the retail screen
+        // gives Square no event of its own.
+        const auto raw=controls::RawHeld();
+        const auto pressed=static_cast<std::uint16_t>(raw&~resetRaw_);resetRaw_=raw;
+        if(!customShown_ || capturing_ || s_.screens->IsAnyPopupActive() || s_.screens->help->IsActive())return;
+        if(!(pressed&(1u<<static_cast<unsigned>(controls::Ps2Button::Square))))return;
+        route_=controls::IdentityRoute();s_.ui->sound->Play(5);
+    }
+    std::list<FlailerTextChunk> hints_;
+    FlailerTextChunk* helpGlyph_{};
+    FlailerTextChunk* helpLabel_{};
+    std::uint16_t resetRaw_{};
     // "Custom" is wider than the authored single letter: shrink it to fit
     // between the arrows, centred, and restore the authored letter after.
     void FitConfigurationName()
@@ -359,6 +445,7 @@ void JoystickConfigScreen::HandleScreenCallback(ScreenMessage message,ScreenCall
     }
     if(message==ScreenMessage::Tick) {
         if(capturing_)TickCapture();
+        else if(customOffered_)TickReset();
         if(Choices()>=2) {
             AnimateCursor(*s_.ui,left_,right_,0);s_.screens->SetHelpOverride(nullptr);
         } else {
@@ -413,6 +500,7 @@ void JoystickConfigScreen::DrawScreen()
     else if(customShown_)resources.Printf(screen_,MenuFirst,"%s",CustomName(s_));
     else resources.Printf(screen_,MenuFirst,"%c",static_cast<int>('A'+(found-values.begin())));
     FitConfigurationName();
+    DrawHints();
     constexpr std::array<std::array<std::uint32_t,2>,16> labels{{
         {{0x7cc1f1ff,0x1d4cd}},{{0x336aa372,0x1d4ce}},{{0x6bee2b3c,0x1d8ac}},{{0x866729bf,0x1d8ad}},
         {{0xd565eebb,0x1d4ca}},{{0xdc950ebf,0x1d4cb}},{{0x3991ed98,0x1d4ca}},{{0x6184611c,0x1d4cb}},
