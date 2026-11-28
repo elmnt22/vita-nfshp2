@@ -35,6 +35,7 @@
 #include <thread>
 #include <pthread.h>
 #include "crash.hpp"
+#include "indep/inc/CustomControls.hpp"
 #include "audio.hpp"
 #include "alloccensus.hpp"
 namespace vita_clock { extern bool census; void Note(const void*) noexcept; void Dump(char*, std::size_t) noexcept; }
@@ -272,6 +273,12 @@ public:
     explicit VitaApplicationHost(VitaLog& log) : log_(log)
     {
         sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+        {
+            // Custom controls: the Vita has every PS2 button but L2/R2/L3/R3.
+            std::uint16_t physical = 0;
+            for (const auto& entry : kButtons) physical |= static_cast<std::uint16_t>(1u << static_cast<unsigned>(entry.second));
+            hp2::controls::Initialize((std::string(kDataDirectory) + "/controls.cfg").c_str(), physical);
+        }
         // Optional unattended navigation: "period hold until" in logical
         // 60 Hz input steps, e.g. "90 10 6000" taps Cross every 1.5 s.
         if (std::FILE* file = std::fopen((std::string(kDataDirectory) + "/autopad.txt").c_str(), "r")) {
@@ -417,6 +424,7 @@ public:
     int32_t ReadInput(int32_t port, JoystickControls& destination) override
     {
         hp2::platform::ControllerState state = port == 0 ? state_ : hp2::platform::ControllerState{};
+        if (port == 0) hp2::controls::Apply(state);
         destination = hp2::platform::NativeScannerControls(state);
         return state.connected ? 1 : 0;
     }

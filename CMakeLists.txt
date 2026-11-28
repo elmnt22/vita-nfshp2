@@ -69,6 +69,7 @@ target_sources(NFSHP2Engine PRIVATE
 
 
     indep/src/joystick.cpp
+    indep/src/customcontrols.cpp
     indep/src/eastereggs.cpp
     indep/src/stomper.cpp
     indep/src/roadblock.cpp

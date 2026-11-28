@@ -7,6 +7,7 @@
 #include "bware/inc/bWare.hpp"
 #include "bware/inc/bWare.hpp"
 #include "bware/inc/bMath.hpp"
+#include "indep/inc/CustomControls.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -102,6 +103,42 @@ void ResetCurrentMenus(MainMenuScreenServices& s)
     for(auto* child=node->screenRoot.next;child!=&node->screenRoot;child=child->next)
         if(child->menu)child->menu->ResetCurrentMenuItem();
 }
+// Port addition: the Custom configuration's selectable action rows. Each row
+// is an authored label/button pair of this screen and the retail events whose
+// preset-A button it shows. Steering and Pause are locked and not listed;
+// Shift and Zone rows sharing a button follow each other.
+struct CustomRow {std::uint32_t label,button;std::int32_t events[2];bool shifted;};
+constexpr std::array<std::array<CustomRow,6>,2> CustomRows{{
+    {{{0x487e6614u,0x426b9bb0u,{0x72,0x71},false},{0xe9c869c3u,0x0cf6153fu,{0x75,0x74},false},
+      {0x336aa372u,0x8adf84ceu,{0x7f,0},true},{0x866729bfu,0x3d6cd4bbu,{0x82,0},false},
+      {0x42d77800u,0x87e6eb1cu,{0x7b,0},false},{0x1bf89b53u,0x852c78cfu,{0x7c,0},false}}},
+    {{{0xfcf4e8c8u,0x85b274e4u,{0x7a,0x79},false},{0x4c040295u,0xb6a4c851u,{0x7e,0},false},
+      {0x15524647u,0xa9bb8243u,{0x5d,0},false},{0xecd38543u,0x7164a0bfu,{0x5e,0},false},
+      {0xd565eebbu,0x6c443937u,{0x7c,0},false},{0xdc950ebfu,0x595759bbu,{0x7b,0},false}}}}};
+constexpr std::uint32_t CustomCapturePopup=0x69;
+constexpr std::uint32_t LabelColor=0x80505050u;
+std::int32_t CurrentLanguage(const MainMenuScreenServices& s)
+{
+    const auto language=s.ui->language->currentLanguage;
+    return language>=0 && language<6?language:0;
+}
+const char* CustomName(const MainMenuScreenServices& s)
+{
+    static constexpr const char* names[]={"Custom","Perso","Eigene","Pers.","Pers.","Egen"};
+    return names[CurrentLanguage(s)];
+}
+const char* CustomCaptureFormat(const MainMenuScreenServices& s)
+{
+    // Accents are the frontend font's Latin-1 codes.
+    static constexpr const char* text[]={
+        "Press the new button for %s. Press START to cancel.",
+        "Appuyez sur le nouveau bouton pour %s. START pour annuler.",
+        "Dr\xfc" "cken Sie die neue Taste f\xfcr %s. START zum Abbrechen.",
+        "Premi il nuovo tasto per %s. START per annullare.",
+        "Pulsa el nuevo bot\xf3n para %s. START para cancelar.",
+        "Tryck p\xe5 den nya knappen f\xf6r %s. START f\xf6r att avbryta."};
+    return text[CurrentLanguage(s)];
+}
 void ControllerPicture(MainMenuScreenServices& s,std::uint32_t screen,std::int32_t configuration)
 {
     std::array<char,32> name{};std::snprintf(name.data(),name.size(),"CONTROLLER%d",configuration);
@@ -119,10 +156,16 @@ public:
     {
         Require(port_>=0 && port_<2,"Joystick configuration port is invalid");
         InitCurrentDisplayedConfig();
+        customShown_=customSaved_=customOffered_ && controls::Enabled();
+        route_=controls::CurrentRoute();
+        if(customShown_)UseCustomBase();
     }
     ~JoystickConfigScreen()
     {
         joystickSetUserConfiguration(&Input(s_),port_,saved_);s_.screens->SetHelpOverride(nullptr);
+        SafeDismissPopup(s_,capturePopup_,CustomCapturePopup);
+        customShown_=false;FitConfigurationName();
+        for(const auto& column:CustomRows)for(const auto& row:column)s_.ui->resources->SetTextColor(screen_,row.label,LabelColor);
     }
     void HandleScreenCallback(ScreenMessage message,ScreenCallbackData& data);
     static void ScreenCallBack(ScreenMessage message,ScreenCallbackData* data);
@@ -135,23 +178,107 @@ private:
         if(count>0 && std::find(values.begin(),values.begin()+count,displayed_)==values.begin()+count)
             displayed_=values[0];
     }
+    std::int32_t Choices() const
+    {
+        std::array<std::int32_t,10> values{};
+        const auto count=Available(values);
+        return count+(customOffered_ && count>0?1:0);
+    }
     void CycleConfiguration(bool left)
     {
-        std::array<std::int32_t,10> values{};const auto count=Available(values);if(count<2)return;
+        std::array<std::int32_t,10> values{};const auto count=Available(values);
+        const auto total=Choices();if(total<2)return;
+        // Port addition: Custom is one more choice after the retail presets.
         const auto found=std::find(values.begin(),values.begin()+count,displayed_);
-        if(found==values.begin()+count)displayed_=values[0];
-        else {
-            auto index=static_cast<std::int32_t>(found-values.begin())+(left?-1:1);
-            if(index<0)index=count-1;else if(index>=count)index=0;
-            displayed_=values[static_cast<std::size_t>(index)];
-        }
+        std::int32_t index=customShown_?count:static_cast<std::int32_t>(found-values.begin());
+        if(!customShown_ && found==values.begin()+count)index=0;
+        else {index+=left?-1:1;if(index<0)index=total-1;else if(index>=total)index=0;}
+        SelectRow(-1);
+        customShown_=index==count;
+        if(customShown_)UseCustomBase();
+        else displayed_=values[static_cast<std::size_t>(index)];
         joystickSetUserConfiguration(&Input(s_),port_,displayed_);
+    }
+    void UseCustomBase()
+    {
+        std::array<std::int32_t,10> values{};
+        if(Available(values)>0)displayed_=values[0];
     }
     void SaveConfiguration()
     {
         if(displayed_!=saved_)changed_=true;
         saved_=displayed_;s_.frontend->joystickConfigurations[port_>0?1u:0u]=saved_;
         joystickSetUserConfiguration(&Input(s_),port_,saved_);
+        if(customOffered_ && (customShown_!=customSaved_ || route_!=controls::CurrentRoute())) {
+            customSaved_=customShown_;controls::SetEnabled(customSaved_);controls::SetRoute(route_);
+            controls::Save();
+        }
+    }
+    // Custom rows: -1 is the configuration letter, otherwise column*6+row.
+    void SelectRow(std::int32_t row)
+    {
+        if(row==row_)return;
+        row_=row;
+        auto* node=s_.screens->FindScreen(static_cast<std::int32_t>(screen_));
+        auto* child=node?node->FindFlailerScreen(static_cast<std::int32_t>(screen_)):nullptr;
+        if(auto* item=child && child->menu?child->menu->FindItem(MenuFirst):nullptr) {
+            if(row_<0)item->SetMenuItemState(2);else item->ClearMenuItemState(2);
+        }
+    }
+    void MoveRow(ScreenMessage message)
+    {
+        constexpr std::int32_t rows=6;
+        if(message==ScreenMessage::Previous) {
+            if(row_<0)return;
+            SelectRow(row_%rows==0?-1:row_-1);
+        } else if(message==ScreenMessage::Next) {
+            if(row_<0)SelectRow(0);else if(row_%rows<rows-1)SelectRow(row_+1);
+        } else if(row_>=0) SelectRow((row_+rows)%(2*rows));
+    }
+    std::uint32_t RowGlyph(const CustomRow& row,bool shift) const
+    {
+        if(row.shifted) {
+            std::uint32_t button{},modifier{};
+            joystickGetAndShiftButtonChar(&Input(s_),port_,row.events[0],&button,&modifier);
+            return shift?modifier:button;
+        }
+        return shift?0:GetButtonChar(row.events[0],row.events[1]);
+    }
+    void BeginCapture()
+    {
+        const auto& row=CustomRows[static_cast<std::size_t>(row_/6)][static_cast<std::size_t>(row_%6)];
+        controls::Ps2Button target{};
+        if(!controls::ButtonFromGlyph(RowGlyph(row,false),target))return;
+        // These labels take their text from a language id (DrawScreen).
+        const auto* label=static_cast<FlailerTextChunk*>(s_.ui->resources->FindObject(screen_,row.label,1));
+        const char* name=label && label->languageId?s_.ui->language->GetString(static_cast<std::int32_t>(label->languageId)):nullptr;
+        if(!name && label)name=label->text;
+        std::array<char,192> message{};
+        std::snprintf(message.data(),message.size(),CustomCaptureFormat(s_),name?name:"");
+        popupMessage_=message.data();
+        captureTarget_=target;captureArmed_=false;capturing_=true;
+        capturePopup_=s_.screens->SummonPopup(Popup(s_,port_,CustomCapturePopup,popupMessage_.c_str(),0,0,0,false));
+    }
+    void TickCapture()
+    {
+        // Raw physical buttons, before any Custom routing. Wait for the
+        // button that opened the popup to be released, then take a new press.
+        const auto raw=controls::RawHeld();
+        if(!captureArmed_) {captureArmed_=raw==0;previousRaw_=raw;return;}
+        const auto pressed=static_cast<std::uint16_t>(raw&~previousRaw_);previousRaw_=raw;
+        if(!pressed)return;
+        if(pressed&(1u<<static_cast<unsigned>(controls::Ps2Button::Start))) {EndCapture(false);return;}
+        for(unsigned bit=0;bit<16;++bit) {
+            const auto button=static_cast<controls::Ps2Button>(bit);
+            if(!(pressed&(1u<<bit)) || button==controls::Ps2Button::Left || button==controls::Ps2Button::Right)continue;
+            if(!(controls::PhysicalButtons()&(1u<<bit)))continue;
+            controls::Bind(route_,captureTarget_,button);EndCapture(true);return;
+        }
+    }
+    void EndCapture(bool bound)
+    {
+        capturing_=false;SafeDismissPopup(s_,capturePopup_,CustomCapturePopup);capturePopup_=-1;
+        s_.ui->sound->Play(bound?5:2);
     }
     std::uint32_t GetButtonChar(std::int32_t first,std::int32_t second=0,std::int32_t third=0) const
     {
@@ -161,8 +288,47 @@ private:
         return value;
     }
     void DrawScreen();
+    // "Custom" is wider than the authored single letter: shrink it to fit
+    // between the arrows, centred, and restore the authored letter after.
+    void FitConfigurationName()
+    {
+        auto& resources=*s_.ui->resources;
+        auto* text=static_cast<FlailerTextChunk*>(resources.FindObject(screen_,MenuFirst,1));
+        if(!text || !left_ || !right_)return;
+        if(!letterSaved_) {
+            letterX_=text->topLeftX;letterY_=text->topLeftY;letterScale_[0]=text->scaleX;letterScale_[1]=text->scaleY;
+            letterSaved_=true;
+        }
+        float scale=letterScale_[0],x=letterX_,y=letterY_;
+        if(customShown_) {
+            text->SetScaleX(letterScale_[0]);text->SetScaleY(letterScale_[1]);
+            const float full=resources.ScaledTextWidth(*text,s_.ui->language);
+            const float height=resources.ScaledTextHeight(*text);
+            const float from=left_->topLeftX+resources.ScaledBitmapWidth(*left_)+2.0f;
+            const float to=right_->topLeftX-2.0f;
+            if(full>0.0f && to>from) {
+                const float fit=std::min(1.0f,(to-from)/full);
+                scale=letterScale_[0]*fit;
+                x=(from+to-full*fit)*0.5f;
+                y=letterY_+height*(1.0f-fit)*0.5f;
+            }
+        }
+        text->SetScaleX(scale);text->SetScaleY(scale*letterScale_[1]/letterScale_[0]);
+        text->SetTopLeftX(x);text->SetTopLeftY(y);
+    }
+    bool letterSaved_{};
+    float letterX_{},letterY_{};
+    std::array<float,2> letterScale_{};
     MainMenuScreenServices& s_;
     std::int32_t port_,displayed_,saved_;
+    bool customOffered_{port_==0};
+    bool customShown_{},customSaved_{};
+    controls::Route route_{};
+    std::int32_t row_{-1};
+    bool capturing_{},captureArmed_{};
+    controls::Ps2Button captureTarget_{};
+    std::uint16_t previousRaw_{};
+    std::int32_t capturePopup_{-1};
     std::uint8_t type_;
     std::uint32_t screen_;
     bool plugged_;
@@ -192,8 +358,8 @@ void JoystickConfigScreen::HandleScreenCallback(ScreenMessage message,ScreenCall
         else {SaveConfiguration();if(changed_)PushAutosave(s_);}
     }
     if(message==ScreenMessage::Tick) {
-        std::array<std::int32_t,10> configs{};
-        if(Available(configs)>=2) {
+        if(capturing_)TickCapture();
+        if(Choices()>=2) {
             AnimateCursor(*s_.ui,left_,right_,0);s_.screens->SetHelpOverride(nullptr);
         } else {
             Require(left_ && right_,"Joystick configuration lacks its authored arrow bitmaps");
@@ -219,12 +385,22 @@ void JoystickConfigScreen::HandleScreenCallback(ScreenMessage message,ScreenCall
     }
     if(message==ScreenMessage::RenderModels){DrawScreen();return;}
     if(data.joystickPort!=port_)return;
+    if(capturing_) {
+        if(message==ScreenMessage::Previous || message==ScreenMessage::Next)data.value=1;
+        data.sound=0;return;
+    }
+    if(customShown_ && (message==ScreenMessage::Previous || message==ScreenMessage::Next)) {
+        // The retail screen has one menu item; Custom adds its action rows.
+        s_.ui->sound->Play(data.sound);data.value=1;MoveRow(message);return;
+    }
     if(message==ScreenMessage::Select) {
+        if(customShown_ && row_>=0){BeginCapture();return;}
         SaveConfiguration();if(changed_)PushAutosave(s_);MoveBack(s_,port_);return;
     }
     if(message==ScreenMessage::Left || message==ScreenMessage::Right) {
         const bool left=message==ScreenMessage::Left;s_.ui->sound->Play(left?1:2);
-        if(data.key==MenuFirst)CycleConfiguration(left);
+        if(customShown_ && row_>=0)MoveRow(message);
+        else if(data.key==MenuFirst)CycleConfiguration(left);
     }
 }
 void JoystickConfigScreen::DrawScreen()
@@ -234,21 +410,39 @@ void JoystickConfigScreen::DrawScreen()
     const auto found=std::find(values.begin(),values.begin()+count,displayed_);
     if(count<=0)resources.Printf(screen_,MenuFirst,"No configs available");
     else if(found==values.begin()+count)resources.Printf(screen_,MenuFirst,"Configuration not found");
+    else if(customShown_)resources.Printf(screen_,MenuFirst,"%s",CustomName(s_));
     else resources.Printf(screen_,MenuFirst,"%c",static_cast<int>('A'+(found-values.begin())));
+    FitConfigurationName();
     constexpr std::array<std::array<std::uint32_t,2>,16> labels{{
         {{0x7cc1f1ff,0x1d4cd}},{{0x336aa372,0x1d4ce}},{{0x6bee2b3c,0x1d8ac}},{{0x866729bf,0x1d8ad}},
         {{0xd565eebb,0x1d4ca}},{{0xdc950ebf,0x1d4cb}},{{0x3991ed98,0x1d4ca}},{{0x6184611c,0x1d4cb}},
         {{0x487e6614,0x1d4c1}},{{0xe9c869c3,0x1d4c2}},{{0xfcf4e8c8,0x1d4c3}},{{0x42d77800,0x1d4c8}},
         {{0x1bf89b53,0x1d4c7}},{{0xecd38543,0x1d4c6}},{{0x4c040295,0x1d8a9}},{{0x15524647,0x1d4c5}}}};
     for(const auto& item:labels)resources.SetLanguageID(screen_,item[0],item[1]);
+    if(customOffered_) {
+        const auto& rgb=s_.ui->highlightedRgb;
+        const auto highlight=0x80000000u|rgb[0]|(rgb[1]<<8)|(rgb[2]<<16);
+        for(std::size_t column=0;column<CustomRows.size();++column)
+            for(std::size_t row=0;row<CustomRows[column].size();++row)
+                resources.SetTextColor(screen_,CustomRows[column][row].label,
+                    customShown_ && row_==static_cast<std::int32_t>(column*6+row)?highlight:LabelColor);
+    }
     if(!joystickIsPluggedIn(&Input(s_),port_))return;
+    // Custom shows the button that now produces each preset-A button; a
+    // button nothing produces is left blank.
+    const auto shown=[&](std::uint32_t character) {
+        return customShown_?controls::CustomGlyph(route_,character):character;
+    };
     const auto print=[&](std::uint32_t key,std::uint32_t character) {
-        resources.Printf(screen_,key,"%c",static_cast<int>(character));
+        character=shown(character);
+        resources.SetObjectVisibility(screen_,key,character?1:0);
+        if(character)resources.Printf(screen_,key,"%c",static_cast<int>(character));
     };
     const auto secondary=[&](std::uint32_t key,std::uint32_t label,std::uint32_t character) {
+        character=shown(character);
         resources.SetObjectVisibility(screen_,key,character?1:0);
         resources.SetObjectVisibility(screen_,label,character?1:0);
-        if(character)print(key,character);
+        if(character)resources.Printf(screen_,key,"%c",static_cast<int>(character));
     };
     print(0xff20a4fbu,GetButtonChar(0x6f));print(0xd3d405d8u,GetButtonChar(0x83));
     print(0x3d6cd4bbu,GetButtonChar(0x82));print(0x6c443937u,GetButtonChar(0x7c));
