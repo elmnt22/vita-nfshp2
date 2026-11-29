@@ -40,6 +40,7 @@
 #include <cstring>
 #include <mutex>
 #include <set>
+#include <map>
 #include <algorithm>
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
@@ -1688,6 +1689,7 @@ int32_t editorMarkerModelRigidAnimationTime(const EditorMarkerModel* model,int32
 #include <cstring>
 #include <set>
 #include <map>
+#include <map>
 #include <string>
 
 namespace hp2 {
@@ -2081,6 +2083,12 @@ const EcstasyDrawInstance& EcstasyFrame::CaptureInstance(const float localToWorl
     const CarCinematicScreen& view,const SceneLightContext* lightContext,std::uint64_t lightKey)
 {
     Require(phase_==Phase::Building && localToWorld && view.matricesCalculated,"Draw instance lost its active capture, transform or projection");
+    if(!lightContext && ecstasyPlainInstanceReuse) {
+        // Same transform and clip bits give the same localToClip and an
+        // empty light context: share that instance (contents identical).
+        if(plainInstance_ && std::memcmp(plainLocal_.data(),localToWorld,sizeof(float)*16)==0 &&
+            std::memcmp(plainClip_.data(),view.matrices.worldToClip,sizeof(float)*16)==0)return *plainInstance_;
+    }
     if(liveInstances_==capturedInstances_.size())capturedInstances_.emplace_back();
     auto& instance=capturedInstances_[liveInstances_];
     eMulMatrix(instance.localToClip.data(),localToWorld,view.matrices.worldToClip);
@@ -2096,6 +2104,11 @@ const EcstasyDrawInstance& EcstasyFrame::CaptureInstance(const float localToWorl
         instance.lightContext=*lightContext;lastLightContext_=&*instance.lightContext;lastLightKey_=lightKey;
     }
     ++liveInstances_;
+    if(!lightContext && ecstasyPlainInstanceReuse) {
+        plainInstance_=&instance;
+        std::memcpy(plainLocal_.data(),localToWorld,sizeof(float)*16);
+        std::memcpy(plainClip_.data(),view.matrices.worldToClip,sizeof(float)*16);
+    }
     return instance;
 }
 
@@ -2653,6 +2666,11 @@ void EcstasyFrame::AttachSolidPolys()
     // store index of each command.
     const auto rangeBegin=pendingAlphaBegin_,rangeEnd=order_.size();
     std::size_t alphaCount=0;
+    // One pass reads each command's ordering fields into a compact key;
+    // the alpha split and the chain build below read only the keys.
+    auto& keys=attachKeys_;
+    const bool useKeys=ecstasyAttachKeys!=0;
+    if(useKeys)keys.resize(rangeEnd-rangeBegin);
 #if defined(__GNUC__)
     if(ecstasyAttachPrefetch) {
         // First touch of each command since capture: request the three lines
@@ -2665,15 +2683,32 @@ void EcstasyFrame::AttachSolidPolys()
         for(auto index=rangeBegin;index<rangeEnd && index<rangeBegin+6;++index)request(index);
         for(auto index=rangeBegin;index<rangeEnd;++index) {
             if(index+6<rangeEnd)request(index+6);
-            alphaCount+=commands_[order_[index]].depthSorted ? 1u:0u;
+            const auto& command=commands_[order_[index]];
+            alphaCount+=command.depthSorted ? 1u:0u;
+            if(useKeys) {
+                auto& key=keys[index-rangeBegin];
+                key.texture=command.orderingTexture ? command.orderingTexture:command.texture;
+                key.sampled=key.texture ? nullptr:command.sampledTarget;
+                key.target=command.target;key.depthSorted=command.depthSorted;
+            }
         }
     } else
 #endif
-    for(auto index=rangeBegin;index<rangeEnd;++index)alphaCount+=commands_[order_[index]].depthSorted ? 1u:0u;
+    for(auto index=rangeBegin;index<rangeEnd;++index) {
+        const auto& command=commands_[order_[index]];
+        alphaCount+=command.depthSorted ? 1u:0u;
+        if(useKeys) {
+            auto& key=keys[index-rangeBegin];
+            key.texture=command.orderingTexture ? command.orderingTexture:command.texture;
+            key.sampled=key.texture ? nullptr:command.sampledTarget;
+            key.target=command.target;key.depthSorted=command.depthSorted;
+        }
+    }
     if(alphaCount) {
         pendingAlphaIndices_.reserve(pendingAlphaIndices_.size()+alphaCount);
         for(auto index=rangeBegin;index<rangeEnd;++index)
-            if(commands_[order_[index]].depthSorted)pendingAlphaIndices_.push_back(order_[index]);
+            if(useKeys ? keys[index-rangeBegin].depthSorted:commands_[order_[index]].depthSorted)
+                pendingAlphaIndices_.push_back(order_[index]);
     }
     const auto output=rangeEnd-alphaCount;
     auto partMark=attachStarted;
@@ -2732,11 +2767,18 @@ void EcstasyFrame::AttachSolidPolys()
     const EcstasyRenderTarget* previousSampled=nullptr;
     std::size_t previousChain=noCommand;
     for(auto index=rangeBegin;index<rangeEnd;++index) {
-        const auto& command=commands_[order_[index]];
-        if(alphaCount && command.depthSorted)continue;
-        const auto* texture=command.orderingTexture ? command.orderingTexture:command.texture;
-        const auto* sampled=texture ? nullptr:command.sampledTarget;
-        Require((texture || sampled) && command.target && command.target->id>=0 && command.target->id<15,
+        AttachKey loaded;
+        if(!useKeys) {
+            const auto& command=commands_[order_[index]];
+            loaded.texture=command.orderingTexture ? command.orderingTexture:command.texture;
+            loaded.sampled=loaded.texture ? nullptr:command.sampledTarget;
+            loaded.target=command.target;loaded.depthSorted=command.depthSorted;
+        }
+        const auto& key=useKeys ? keys[index-rangeBegin]:loaded;
+        if(alphaCount && key.depthSorted)continue;
+        const auto* texture=key.texture;
+        const auto* sampled=key.sampled;
+        Require((texture || sampled) && key.target && key.target->id>=0 && key.target->id<15,
             "Solid texture chain lost its original image or target");
         std::size_t chainIndex=previousChain;
         if(previousChain==noCommand || texture!=previousTexture || sampled!=previousSampled) {
@@ -2766,10 +2808,10 @@ void EcstasyFrame::AttachSolidPolys()
                 }
             }
             if(!resolved) {
-                const auto key=std::make_pair(texture,sampled);
-                auto found=active.find(key);
+                const auto chainKey=std::make_pair(texture,sampled);
+                auto found=active.find(chainKey);
                 if(found==active.end()) {
-                    found=active.emplace(key,chains.size()).first;
+                    found=active.emplace(chainKey,chains.size()).first;
                     chains.emplace_back(texture,sampled);
                 }
                 chainIndex=found->second;
@@ -2777,7 +2819,7 @@ void EcstasyFrame::AttachSolidPolys()
             previousTexture=texture;previousSampled=sampled;previousChain=chainIndex;
         }
         auto& chain=chains[chainIndex];
-        const auto target=static_cast<std::size_t>(command.target->id);
+        const auto target=static_cast<std::size_t>(key.target->id);
         if(chain.last[target]==noCommand)chain.first[target]=index;
         else next[chain.last[target]-rangeBegin]=index;
         chain.last[target]=index;
@@ -3873,6 +3915,16 @@ static bool NativeSolidCommandStateEqual(const EcstasyDrawCommand& a,const Ecsta
         a.screenFilter.enabled==b.screenFilter.enabled && a.screenFilter.fixedAlpha==b.screenFilter.fixedAlpha &&
         a.screenFilter.textureFunction==b.screenFilter.textureFunction;
 }
+int ecstasyAttachKeys=1; // Vita attach_keys_off.txt
+int ecstasyPlainInstanceReuse=1; // Vita plain_instance_off.txt
+int ecstasyValidateAdaptive=1; // Vita validate_full.txt: walk ValidateSources every gather
+int ecstasySpecularRuns=[] {
+#if !defined(__vita__)
+    if(const char* value=std::getenv("HP2_SPECULAR_RUNS"))return std::atoi(value)!=0 ? 1:0;
+#endif
+    return 1;
+}();
+std::uint64_t ecstasySpecularRunMerges=0;
 int ecstasyModelRuns=[] {
 #if !defined(__vita__)
     if(const char* value=std::getenv("HP2_MODEL_RUNS"))return std::atoi(value)!=0 ? 1:0;
@@ -4061,7 +4113,7 @@ void EcstasyFrame::PrepareAsyncScenery(EcstasyFrame& aux) const
 {
     Require(phase_==Phase::Building,"Async scenery capture needs a building frame");
     aux.commands_.clear();aux.sceneryRunStrips_.clear();
-    aux.liveInstances_=0;aux.liveProjections_=0;aux.lastProjection_=nullptr;aux.lastLightContext_=nullptr;aux.lastLightKey_=0;
+    aux.liveInstances_=0;aux.liveProjections_=0;aux.lastProjection_=nullptr;aux.lastLightContext_=nullptr;aux.lastLightKey_=0;aux.plainInstance_=nullptr;
     aux.zWriteEnabled_=zWriteEnabled_;aux.dashboardProjection_=dashboardProjection_;aux.inGameMaterials_=inGameMaterials_;
     aux.environment_=environment_;aux.environmentApplicationState_=environmentApplicationState_;
     aux.phase_=Phase::Building;
@@ -4096,6 +4148,87 @@ bool EcstasyFrame::AsyncSceneryCommandsEqual(const EcstasyFrame& a,const Ecstasy
         if(!same)return false;
     }
     return true;
+}
+#endif
+
+#if !defined(__vita__) && !defined(__SWITCH__)
+// Specular runs draw P_i after B_j (j>i). That differs only where two
+// strips of one run cover a pixel at exactly equal depth: coplanar,
+// overlapping triangles of different strips. Each run (by its strips) is
+// checked once; any hit is counted and logged.
+void EcstasyFrame::VerifySpecularRunCoplanar(std::size_t start)
+{
+    static std::set<std::pair<const void*,const void*>> checked;
+    static std::uint64_t runs=0,pairs=0,hits=0;
+    using V=std::array<float,3>;
+    const auto sub=[](const V& a,const V& b) {return V{a[0]-b[0],a[1]-b[1],a[2]-b[2]};};
+    const auto cross=[](const V& a,const V& b) {return V{a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};};
+    const auto dot=[](const V& a,const V& b) {return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
+    struct Tri {V p[3];V n;float d;};
+    const auto triangles=[&](const EditorMarkerSolidGeometry::Strip& strip) {
+        std::vector<Tri> out;
+        const auto& order=strip.nativeTriangleOrder;
+        const auto emit=[&](std::size_t a,std::size_t b,std::size_t c) {
+            if(a>=strip.positions.size() || b>=strip.positions.size() || c>=strip.positions.size())return;
+            Tri t{{strip.positions[a],strip.positions[b],strip.positions[c]},{},0};
+            auto n=cross(sub(t.p[1],t.p[0]),sub(t.p[2],t.p[0]));
+            const float length=std::sqrt(dot(n,n));if(length<1e-12f)return;
+            for(auto& x:n)x/=length;t.n=n;t.d=dot(n,t.p[0]);out.push_back(t);
+        };
+        if(!order.empty())for(std::size_t at=0;at+2<order.size();at+=3)emit(order[at],order[at+1],order[at+2]);
+        else for(std::size_t at=2;at<strip.positions.size();++at)emit(at-2,at-1,at);
+        return out;
+    };
+    // 2D overlap with positive area (shared edges/vertices do not count).
+    const auto overlap=[&](const Tri& a,const Tri& b) {
+        int axis=0;for(int k=1;k<3;++k)if(std::fabs(a.n[k])>std::fabs(a.n[axis]))axis=k;
+        const int u=(axis+1)%3,v=(axis+2)%3;
+        float A[3][2],B[3][2];
+        for(int k=0;k<3;++k) {A[k][0]=a.p[k][u];A[k][1]=a.p[k][v];B[k][0]=b.p[k][u];B[k][1]=b.p[k][v];}
+        const auto separated=[](const float P[3][2],const float Q[3][2]) {
+            for(int e=0;e<3;++e) {
+                const float ex=P[(e+1)%3][0]-P[e][0],ey=P[(e+1)%3][1]-P[e][1];
+                const float nx=-ey,ny=ex;
+                float pmin=1e30f,pmax=-1e30f,qmin=1e30f,qmax=-1e30f;
+                for(int k=0;k<3;++k) {
+                    const float x=P[k][0]*nx+P[k][1]*ny;pmin=std::min(pmin,x);pmax=std::max(pmax,x);
+                    const float y=Q[k][0]*nx+Q[k][1]*ny;qmin=std::min(qmin,y);qmax=std::max(qmax,y);
+                }
+                const float scale=std::max(1e-6f,std::sqrt(nx*nx+ny*ny))*1e-4f;
+                if(pmax<=qmin+scale || qmax<=pmin+scale)return true;
+            }
+            return false;
+        };
+        return !separated(A,B) && !separated(B,A);
+    };
+    for(std::size_t at=start;at<commands_.size();++at) {
+        const auto& command=commands_[at];
+        if(command.kind!=EcstasyDrawKind::SolidSpecularStrip || command.sceneryRunCount<2)continue;
+        const auto* first=sceneryRunStrips_[command.sceneryRunFirst];
+        if(!checked.insert({command.model,first}).second)continue;
+        ++runs;
+        std::vector<std::vector<Tri>> strips;
+        for(std::uint32_t k=0;k<command.sceneryRunCount;++k)strips.push_back(triangles(*sceneryRunStrips_[command.sceneryRunFirst+k]));
+        for(std::size_t i=0;i<strips.size();++i)for(std::size_t j=i+1;j<strips.size();++j)
+            for(const auto& a:strips[i])for(const auto& b:strips[j]) {
+                ++pairs;
+                if(dot(a.n,b.n)<0.9999f && dot(a.n,b.n)>-0.9999f)continue;
+                bool coplanar=true;
+                for(const auto& p:b.p)if(std::fabs(dot(a.n,p)-a.d)>1e-4f*(1.0f+std::fabs(a.d)))coplanar=false;
+                if(!coplanar || !overlap(a,b))continue;
+                ++hits;
+                if(hits<=8) {
+                    char text[160];std::snprintf(text,sizeof(text),"HIT model=%p strips=%zu/%zu of %u",
+                        static_cast<const void*>(command.model),i,j,unsigned(command.sceneryRunCount));
+                    platform::RecordSessionEvent("render.spec_coplanar",text);
+                }
+            }
+        if((runs&63u)==0 || runs<4) {
+            char text[128];std::snprintf(text,sizeof(text),"runs=%llu tri_pairs=%llu hits=%llu merges=%llu",
+                (unsigned long long)runs,(unsigned long long)pairs,(unsigned long long)hits,(unsigned long long)ecstasySpecularRunMerges);
+            platform::RecordSessionEvent("render.spec_coplanar",text);
+        }
+    }
 }
 #endif
 
@@ -4664,6 +4797,30 @@ std::size_t EcstasyFrame::RenderModel(EditorMarkerModel& model,const float local
             submitted=animatedStrip.get();posedStrips.push_back(std::move(animatedStrip));
             skinAt(1);
         }
+#if !defined(__vita__) && !defined(__SWITCH__)
+        // HP2_SPEC_CENSUS=1: authored state of specular (0x40) base strips.
+        static const bool specCensus=[] {const char* value=std::getenv("HP2_SPEC_CENSUS");return value && *value=='1';}();
+        if(specCensus && (draw&0x40u) && texture->descriptor && texture->descriptor->authoredRecord) {
+            static std::map<std::uint64_t,std::uint64_t> tuples;static std::uint64_t seen=0;
+            const auto* wire=texture->descriptor->authoredRecord;
+            const std::uint64_t key=static_cast<std::uint64_t>(wire[0x76])|(static_cast<std::uint64_t>(wire[0x77])<<8)|
+                (static_cast<std::uint64_t>(wire[0x50])<<16)|(static_cast<std::uint64_t>(wire[0x4f])<<24)|
+                (static_cast<std::uint64_t>(state.zWriteEnabled)<<32)|(static_cast<std::uint64_t>(texture->drawFlag4Enabled)<<33)|
+                (static_cast<std::uint64_t>(texture->requiresDepthSort)<<34)|(static_cast<std::uint64_t>((draw&0x100u)!=0)<<35)|
+                (static_cast<std::uint64_t>(boneMatrices!=nullptr)<<36);
+            ++tuples[key];
+            if((++seen&16383u)==0) {
+                std::string text="n="+std::to_string(seen);
+                for(const auto& [k,n]:tuples) {
+                    char item[96];std::snprintf(item,sizeof(item)," [a76=%02x a77=%02x z50=%u f4f=%u zw=%u d4=%u sort=%u refl=%u bone=%u]=%llu",
+                        unsigned(k&255),unsigned((k>>8)&255),unsigned((k>>16)&255),unsigned((k>>24)&255),unsigned((k>>32)&1),
+                        unsigned((k>>33)&1),unsigned((k>>34)&1),unsigned((k>>35)&1),unsigned((k>>36)&1),(unsigned long long)n);
+                    text+=item;
+                }
+                platform::RecordSessionEvent("render.spec_census",text.c_str());
+            }
+        }
+#endif
         if(mergeRuns && &output==&commands_ && output.size()>start && submitted->positions.size()>=3) {
             // The command CaptureStrip would append differs from the
             // previous one only by its strip: same model, instance, texture,
@@ -4674,6 +4831,42 @@ std::size_t EcstasyFrame::RenderModel(EditorMarkerModel& model,const float local
             auto& previous=output.back();
             const auto* finalMaterial=material && state.inGameMaterials && material->inGameVariant ?
                 material->inGameVariant.get():material;
+            // Specular (0x40) strips: base run followed by its specular run
+            // (B1..Bn,P1..Pn instead of B1,P1,..,Bn,Pn). Exact when the base
+            // is opaque (GS ALPHA 0x0A = Cs) and writes depth: a later base
+            // strictly in front fails an earlier specular's LEQUAL test just
+            // as it covered it before. Only equal-depth overlap between two
+            // strips of one run could differ (PC HP2_VERIFY_SPEC_COPLANAR).
+            if(ecstasySpecularRuns && (draw&0x40u) && !texture->requiresDepthSort && !reflectionCommand &&
+                output.size()>start+1 && state.zWriteEnabled && texture->descriptor &&
+                texture->descriptor->authoredRecord && texture->descriptor->authoredRecord[0x76]==0x0au &&
+                texture->descriptor->authoredRecord[0x50]!=0) {
+                auto& base=output[output.size()-2];
+                if(previous.kind==EcstasyDrawKind::SolidSpecularStrip &&
+                    previous.texture==state.specularFalloffTexture &&
+                    base.kind==EcstasyDrawKind::SolidStrip && base.model==&model &&
+                    base.instance==state.instance && base.texture==texture &&
+                    base.lightMaterial==finalMaterial && base.drawFlags==draw &&
+                    base.clipClass==clipClass && !base.depthSorted && base.zWriteEnabled &&
+                    base.carShadow==EcstasyCarShadow::None && base.sceneryRunCount<0xffffu &&
+                    previous.model==&model && previous.instance==state.instance && previous.strip==base.strip &&
+                    previous.sceneryRunCount==base.sceneryRunCount && previous.sceneryRunFirst==base.sceneryRunFirst &&
+                    (!base.sceneryRunCount || base.sceneryRunFirst+base.sceneryRunCount==sceneryRunStrips_.size())) {
+                    Require(submitted->positions.size()==submitted->textureCoordinates.size() &&
+                        submitted->positions.size()==submitted->colors.size(),"Solid strip channels have different extents");
+                    Require(lightContext && material && submitted->normals.size()==submitted->positions.size(),
+                        "Reflected strip lacks its original normal/material/light context");
+                    if(!base.sceneryRunCount) {
+                        base.sceneryRunFirst=static_cast<std::uint32_t>(sceneryRunStrips_.size());
+                        sceneryRunStrips_.push_back(base.strip);base.sceneryRunCount=1;
+                        previous.sceneryRunFirst=base.sceneryRunFirst;previous.sceneryRunCount=1;
+                    }
+                    sceneryRunStrips_.push_back(submitted);++base.sceneryRunCount;++previous.sceneryRunCount;
+                    ++ecstasySpecularRunMerges;
+                    skinAt(2);
+                    return;
+                }
+            }
             if(!texture->requiresDepthSort && !(draw&0x40u) && !reflectionCommand &&
                 previous.kind==EcstasyDrawKind::SolidStrip && previous.model==&model &&
                 previous.instance==state.instance && previous.texture==texture &&
@@ -4756,9 +4949,20 @@ std::size_t EcstasyFrame::RenderModel(EditorMarkerModel& model,const float local
                     single.sceneryRunCount=0;single.sceneryRunFirst=0;
                 }
             }
+            if(ecstasySpecularRuns) {
+                // Specular runs reorder B1,P1,B2,P2 to B1,B2,P1,P2: compare
+                // as sets keyed by (strip, kind); the order proof is below.
+                const auto byStrip=[](const EcstasyDrawCommand& a,const EcstasyDrawCommand& b) {
+                    if(a.strip!=b.strip)return std::less<const void*>()(a.strip,b.strip);
+                    return static_cast<int>(a.kind)<static_cast<int>(b.kind);
+                };
+                std::stable_sort(expanded.begin(),expanded.end(),byStrip);
+                std::stable_sort(referenceCommands.begin(),referenceCommands.end(),byStrip);
+            }
             bool same=expanded.size()==referenceCommands.size();
             for(std::size_t at=0;same && at<expanded.size();++at)
                 same=NativeDrawCommandFieldsEqual(expanded[at],referenceCommands[at]);
+            if(ecstasySpecularRuns)VerifySpecularRunCoplanar(start);
             static std::uint64_t checks=0,mismatches=0,merged=0;
             ++checks;if(!same)++mismatches;merged+=referenceCommands.size()-(commands_.size()-start);
             if((checks&4095u)==0 || (!same && mismatches<4)) {
@@ -5990,7 +6194,7 @@ void EcstasyFrame::Release() noexcept
     animatedStrips_.clear();
     for (auto* strip:retainedStrips_)strip->pool->Complete(*strip);
     retainedStrips_.clear();
-    liveInstances_=0;liveProjections_=0;lastProjection_=nullptr;lastLightContext_=nullptr;lastLightKey_=0;
+    liveInstances_=0;liveProjections_=0;lastProjection_=nullptr;lastLightContext_=nullptr;lastLightKey_=0;plainInstance_=nullptr;
 }
 // Indexed texture fast decode (exact; PC HP2_VERIFY_TEX_DECODE=1 checks it
 // against the per-texel form). 0 = per-texel form only.
@@ -8592,6 +8796,11 @@ public:
     void ValidateSources(const std::vector<EcstasyDrawCommand>& commands,
         const std::vector<const EditorMarkerSolidGeometry::Strip*>& runStrips,unsigned workers) {
         if(workers<2 || commands.size()<1024 || sources_.empty())return;
+        // The pass only precomputes comparisons in parallel; ValidateSource
+        // compares inline when it did not run, so skipping it is exact. Its
+        // walk costs ~1.4 ms per heavy frame and almost never reaches 512:
+        // after a short pass, walk again only every 16th gather.
+        if(ecstasyValidateAdaptive && validateLastQueued_<128 && (++validateSkipped_&15u)!=0)return;
         // Resolve and deduplicate all borrowed sources on the owner. The
         // workers only compare immutable bytes with separate result slots;
         // they never insert/erase cache entries or publish a generation.
@@ -8613,6 +8822,7 @@ public:
             source->queuedValidation=index;source->queuedValidationGather=gather_;
           }
         }
+        validateLastQueued_=validations_.size();
         if(validations_.size()<512)return;
         RunNativeSceneJobs(validations_.size(),[&](std::size_t index) {
             auto& validation=validations_[index];
@@ -8877,6 +9087,7 @@ private:
     std::array<VkResidentGeometrySource*,8192> frameSources_{};
     std::vector<Validation> validations_;
     bool validationsReady_{};
+    std::size_t validateLastQueued_{~std::size_t(0)};std::uint32_t validateSkipped_{};
     std::vector<std::uint32_t> free_,active_;
     // Compact per-slot mirrors (serial 0 = empty slot).
     std::vector<std::uint64_t> slotSerial_,slotLastGather_;

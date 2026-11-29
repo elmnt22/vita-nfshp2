@@ -89,6 +89,9 @@ inline void particlePrefetch(const void* address)
 struct ParticleAtlasStep {
     int32_t period{};
     uint32_t cells{};
+    // ceil(2^32/period) when 0<period<65536: for 0<=n<2^16 (int16 ticks),
+    // (n*magic)>>32 == n/period exactly (error n*e/2^32 < 1/period, e<period).
+    uint64_t magic{};
 };
 ParticleAtlasStep particleAtlasStep(const WorldParticleDefinition& definition)
 {
@@ -96,6 +99,8 @@ ParticleAtlasStep particleAtlasStep(const WorldParticleDefinition& definition)
     if (definition.animationRate != 0) {
         const float periodValue = 1024.0f * (1.0f / static_cast<float>(definition.animationRate));
         step.period = convertFloatToInt32(periodValue);
+        if (step.period > 0 && step.period < 65536)
+            step.magic = 0xffffffffull / static_cast<uint32_t>(step.period) + 1u;
         step.cells = (1u << static_cast<uint8_t>(definition.atlasWidthPower)) <<
             static_cast<uint8_t>(definition.atlasHeightPower);
     }
@@ -110,7 +115,12 @@ void advanceParticle(WorldParticle& particle, const WorldParticleDefinition& def
     if (definition.animationRate != 0) {
         const int32_t period = atlas.period;
         const uint32_t cells = atlas.cells;
-        const int32_t frames = previousTicks / period - remainingTicks / period;
+        // The Cortex-A9 has no integer divide: both quotients of the
+        // positive int16 tick counts come from one exact reciprocal.
+        const int32_t frames = (atlas.magic && previousTicks >= 0 && remainingTicks >= 0) ?
+            static_cast<int32_t>((static_cast<uint64_t>(previousTicks) * atlas.magic) >> 32) -
+            static_cast<int32_t>((static_cast<uint64_t>(remainingTicks) * atlas.magic) >> 32) :
+            previousTicks / period - remainingTicks / period;
         particle.atlasFrame = static_cast<uint8_t>((static_cast<uint32_t>(particle.atlasFrame) +
             static_cast<uint32_t>(frames)) & (cells - 1u));
     }

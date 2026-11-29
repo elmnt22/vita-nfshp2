@@ -1154,6 +1154,7 @@ void GlWriteProgramCache(std::uint32_t key,GLuint program)
 
 extern "C" std::uint32_t vsync_interval; // vitaGL: vblanks waited per swap (0 = no vsync)
 int ecstasyInstancing=1; // Vita instance_off.txt: per-draw uniform matrices
+int ecstasyAffineGpuPosition=1; // Vita affine_gpupos_off.txt
 int ecstasyAffineUV=1; // Vita affine_off.txt restores the projective divide everywhere
 int ecstasyForceNoVsync=0;
 // Vita default 2: present every 2nd vblank (30 fps lock); 0 (fps_uncapped.txt) leaves vitaGL's
@@ -2108,7 +2109,10 @@ void EcstasyVulkanDevice::Storage::Submit(GlFramePacket& packet)
             key|=(batch.clampTopLeft && texturing ? 1u:0u)<<7;
             key|=(batch.nativeGpuPosition ? 1u:0u)<<8;
             key|=(shade ? 1u:0u)<<9;
-            key|=(batch.affineUV && texturing && ecstasyAffineUV ? 1u:0u)<<10;
+            // GPU-position batches come only from PrepareNativeSolidStripVertices
+            // (q=1.0 on every vertex; the shaded path keeps a_uvq.z or 1.0):
+            // uv/1.0==uv, so they take the affine program too.
+            key|=((batch.affineUV || (batch.nativeGpuPosition && ecstasyAffineGpuPosition)) && texturing && ecstasyAffineUV ? 1u:0u)<<10;
             key|=(halfMode && !halfHardwareDepth ? 1u:0u)<<11;
             const bool instanced=batch.nativeGpuPosition && instanceRow[batchIndex]!=UINT32_MAX;
             key|=(instanced ? 1u:0u)<<12;
