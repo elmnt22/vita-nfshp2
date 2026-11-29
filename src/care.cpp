@@ -1,4 +1,4 @@
-#include "indep/inc/CarInfo.hpp"
+﻿#include "indep/inc/CarInfo.hpp"
 #include "indep/inc/NativeRenderSettings.hpp"
 
 #include "bware/inc/bWare.hpp"
@@ -370,7 +370,29 @@ const float* carAppearanceEffectPosition(const Car* car,std::size_t position,std
     return index < positions.size() ? positions[index]->value.data() : nullptr;
 }
 
+static CarEffectResult carTriggerEffectBody(CarMovement*,int32_t,float,int32_t,const float*);
+// HP2_FX_PROF=1: surface/car effect counters (calls by effect id, emitter
+// visits, wall time) logged as render.fx_prof every 8192 calls.
+static const bool carEffectProfile=[]{const char* v=std::getenv("HP2_FX_PROF");return v && *v=='1';}();
+std::uint64_t carEffectEmitterVisits=0;
 CarEffectResult carTriggerEffect(CarMovement* movement,int32_t effect,float strength,int32_t key,const float* velocity)
+{
+    if(!carEffectProfile)return carTriggerEffectBody(movement,effect,strength,key,velocity);
+    static std::uint64_t calls=0,byEffect[26]={},visitsAtLog=0;static double ms=0;
+    const auto begin=std::chrono::steady_clock::now();
+    const auto result=carTriggerEffectBody(movement,effect,strength,key,velocity);
+    ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+    ++calls;if(effect>=0 && effect<26)++byEffect[effect];
+    if((calls&8191u)==0) {
+        char text[512];int at=std::snprintf(text,sizeof(text),"calls=%llu visits=%llu ms=%.2f by=",
+            (unsigned long long)calls,(unsigned long long)(carEffectEmitterVisits-visitsAtLog),ms);
+        for(int i=0;i<26 && at<480;++i)if(byEffect[i])at+=std::snprintf(text+at,sizeof(text)-at,"%d:%llu,",i,(unsigned long long)byEffect[i]);
+        hp2::platform::RecordSessionEvent("render.fx_prof",text);
+        calls=0;ms=0;visitsAtLog=carEffectEmitterVisits;for(auto& b:byEffect)b=0;
+    }
+    return result;
+}
+static CarEffectResult carTriggerEffectBody(CarMovement* movement,int32_t effect,float strength,int32_t key,const float* velocity)
 {
     if (!movement || !movement->bindings.owner) return CAR_EFFECT_INVALID_BINDING;
     auto* appearance = movement->bindings.owner->appearance;
@@ -411,6 +433,7 @@ CarEffectResult carTriggerEffect(CarMovement* movement,int32_t effect,float stre
         for (const auto& offset : appearance->effectPositions[static_cast<std::size_t>(position)]) {
             std::memcpy(local+12,offset->value.data(),3*sizeof(float));
             local[15] = 1.0f;
+            ++carEffectEmitterVisits;
             vectorMatrixMultiply(emitter.frame,frame,local);
             std::memcpy(emitter.carVelocity,inheritedVelocity,3*sizeof(float));
             emitter.carVelocity[3] = 0.0f;

@@ -721,11 +721,16 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
         nativeReplayFastCounters[1]+=count;
         return true;
     };
+    const auto modelRunKey=[](const EditorMarkerSolidGeometry::Strip* strip,bool solidKind) {
+        return solidKind ? strip:reinterpret_cast<const EditorMarkerSolidGeometry::Strip*>(
+            reinterpret_cast<std::uintptr_t>(strip)|1u);
+    };
     const auto replayModelRun=[&](const EcstasyDrawCommand& run,const EcstasyDrawCommand& draw,const SolidTemplate& slot)->bool {
         const std::size_t count=run.sceneryRunCount-1u;
         const auto* strips=&runStrips[run.sceneryRunFirst+1u];
-        const auto found=modelRunRecords.find(strips[0]);
         const bool solidKind=draw.kind==EcstasyDrawKind::SolidStrip;
+        // A specular run shares its base run's strips: key it apart.
+        const auto found=modelRunRecords.find(modelRunKey(strips[0],solidKind));
         if(found==modelRunRecords.end()) {++nativeModelRunCounters[1];return false;}
         auto& record=found->second;
         if(record.strips.size()!=count || std::memcmp(record.strips.data(),strips,count*sizeof(strips[0])) ||
@@ -778,7 +783,7 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
     const auto finishModelRunRecord=[&](const EcstasyDrawCommand& run,const EcstasyDrawCommand& draw,const SolidTemplate& slot) {
         if(recordStrips.size()+1u!=run.sceneryRunCount)return;
         if(modelRunRecords.size()>=4096)modelRunRecords.clear();
-        auto& record=modelRunRecords[recordStrips[0]];
+        auto& record=modelRunRecords[modelRunKey(recordStrips[0],draw.kind==EcstasyDrawKind::SolidStrip)];
         fillRunRecord(record,recordStrips,recordEntries);
         record.wireframe=slot.batch.wireframe;record.solidKind=draw.kind==EcstasyDrawKind::SolidStrip;record.lod1=slot.lod1;
     };

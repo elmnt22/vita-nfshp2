@@ -1016,7 +1016,7 @@ public:
         (void)CaptureInstance(localToWorld,view,context);(void)CaptureProjection(view);
     }
     void DiagTruncateCapture(std::size_t commands,std::size_t instances,std::size_t runStrips) noexcept {
-        commands_.resize(commands);liveInstances_=instances;sceneryRunStrips_.resize(runStrips);lastLightContext_=nullptr;lastLightKey_=0;
+        commands_.resize(commands);liveInstances_=instances;sceneryRunStrips_.resize(runStrips);lastLightContext_=nullptr;lastLightKey_=0;plainInstance_=nullptr;
     }
     std::size_t CapturedProjectionCount() const noexcept {return liveProjections_;}
     // Capture original eSetZWriteState in the native packet stream. The
@@ -1149,6 +1149,9 @@ public:
     // Appends a chunk's run strips (returns their base) / its commands with
     // sceneryRunFirst rebased by runBase.
     std::uint32_t AppendSceneryRunStrips(const std::vector<const EditorMarkerSolidGeometry::Strip*>& strips);
+#if !defined(__vita__) && !defined(__SWITCH__)
+    void VerifySpecularRunCoplanar(std::size_t start); // PC: equal-depth overlap census
+#endif
     void AppendOpaqueSceneryCommands(const EcstasyDrawCommand* first,std::size_t count,std::uint32_t runBase);
     std::uint64_t ReusedOpaqueSceneryStrips() const noexcept {return reusedOpaqueSceneryStrips_;}
     // Asynchronous rear-view scenery capture. The auxiliary frame (owned by
@@ -1242,6 +1245,15 @@ private:
     const SceneLightContext* lastLightContext_{}; // most recent owned instance snapshot
     // Key of the source whose contents equal *lastLightContext_ (0 none).
     std::uint64_t lastLightKey_{},lightKeyCounter_{};
+    // Most recent unlit instance and its exact inputs (skid quads, shadow
+    // strips: many draws share one identity transform per view).
+    const EcstasyDrawInstance* plainInstance_{};
+    struct AttachKey {
+        const TextureInfo* texture{};const EcstasyRenderTarget* sampled{};
+        const EcstasyRenderTarget* target{};bool depthSorted{};
+    };
+    std::vector<AttachKey> attachKeys_; // AttachSolidPolys scratch
+    std::array<float,16> plainLocal_{},plainClip_{};
     const EcstasyDrawProjection* lastProjection_{};
     std::uint32_t nextFeedbackGroup_{};
     // Building: commands_ is append-only storage. The logical command
@@ -2165,6 +2177,11 @@ inline bool ecstasyCarScope=false;
 // share one command (sceneryRunCount over SceneryRunStrips) instead of one
 // command per strip. 0 = per-strip commands (Vita model_runs_off.txt).
 extern int ecstasyModelRuns;
+extern int ecstasySpecularRuns; // specular (0x40) strips form base+specular runs
+extern int ecstasyPlainInstanceReuse;
+extern int ecstasyAttachKeys;
+extern int ecstasyValidateAdaptive;
+extern std::uint64_t ecstasySpecularRunMerges;
 inline std::array<std::uint64_t,6> ecstasyModelSplitMicros{};
 inline std::array<std::uint64_t,9> ecstasyCarCensus{};
 inline std::array<double,3> ecstasyEmitSampleMs{};
