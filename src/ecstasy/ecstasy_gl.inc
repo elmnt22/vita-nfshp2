@@ -258,6 +258,19 @@ void main()
 #endif
     vec4 s=texture2D(u_tex,uv);
     s.a=s.a*(255.0/128.0);
+#if HALFCOL
+    // frag_half.txt A/B: rgb modulate in Cg half; alpha (and its test) stays float.
+    half3 hs=half3(s.rgb);half3 hc=half3(v_col.rgb);
+#if FUNC==0
+    vec4 r=vec4(vec3(hs*hc),s.a*v_col.a);
+#elif FUNC==1
+    vec4 r=s;
+#elif FUNC==2
+    vec4 r=vec4(vec3(hs*hc+half(v_col.a)),s.a+v_col.a);
+#else
+    vec4 r=vec4(vec3(hs*hc+half(v_col.a)),s.a);
+#endif
+#else
 #if FUNC==0
     vec4 r=s*v_col;
 #elif FUNC==1
@@ -266,6 +279,7 @@ void main()
     vec4 r=vec4(s.rgb*v_col.rgb+v_col.a,s.a+v_col.a);
 #else
     vec4 r=vec4(s.rgb*v_col.rgb+v_col.a,s.a);
+#endif
 #endif
 #else
     vec4 r=vec4(v_col.rgb*(128.0/255.0),v_col.a);
@@ -1166,6 +1180,7 @@ int ecstasyVsyncInterval=0;
 int ecstasyGpuDiag=0;
 // Vita scissor_elide_off.txt: keep the scissor test on for whole-target rectangles.
 int ecstasyScissorElide=1;
+int ecstasyFragmentHalf=0; // Vita frag_half.txt (A/B: rgb modulate in Cg half)
 int ecstasyFragmentMediump=0; // Vita frag_mediump.txt (A/B: GPU fragment cost)
 GlProgram& EcstasyVulkanDevice::Storage::Program(std::uint32_t key)
 {
@@ -1174,12 +1189,12 @@ GlProgram& EcstasyVulkanDevice::Storage::Program(std::uint32_t key)
     const unsigned function=key&3u,texturing=(key>>2)&1u,alphaTest=(key>>3)&3u,showcase=(key>>5)&1u,
         fixedAlpha=(key>>6)&1u,clamp=(key>>7)&1u,gpuPosition=(key>>8)&1u,shade=(key>>9)&1u,affine=(key>>10)&1u,
         depthTexture=(key>>11)&1u,instanced=(key>>12)&1u;
-    char defines[340];
+    char defines[380];
     std::snprintf(defines,sizeof(defines),
         "#define FUNC %u\n#define TEXTURING %u\n#define ATEST %u\n#define SHOWCASE %u\n#define AFIX %u\n"
         "#define CLAMPTL %u\n#define GPUPOS %u\n#define SHADE %u\n#define AFFINE %u\n#define DEPTHTEX %u\n#define TRIVIALVS %u\n"
-        "#define INST %u\n",
-        function,texturing,alphaTest,showcase,fixedAlpha,clamp,gpuPosition,shade,affine,depthTexture,(ecstasyGpuDiag==2||ecstasyGpuDiag==7) ? 1u:0u,instanced);
+        "#define INST %u\n#define HALFCOL %d\n",
+        function,texturing,alphaTest,showcase,fixedAlpha,clamp,gpuPosition,shade,affine,depthTexture,(ecstasyGpuDiag==2||ecstasyGpuDiag==7) ? 1u:0u,instanced,ecstasyFragmentHalf);
     const auto compile=[&](GLenum kind,const char* body)->GLuint {
         const char* prelude=kind==GL_VERTEX_SHADER ? "":
             ecstasyFragmentMediump ? "precision mediump float;\n":"precision highp float;\n";
@@ -1199,7 +1214,7 @@ GlProgram& EcstasyVulkanDevice::Storage::Program(std::uint32_t key)
     };
     const auto compileStarted=std::chrono::steady_clock::now();
     bool cached=false;
-    if(const auto binary=(ecstasyGpuDiag==2||ecstasyGpuDiag==7) ? std::vector<std::uint8_t>{}:GlReadProgramCache(key|(ecstasyFragmentMediump ? 0x80000000u:0u));!binary.empty()) {
+    if(const auto binary=(ecstasyGpuDiag==2||ecstasyGpuDiag==7) ? std::vector<std::uint8_t>{}:GlReadProgramCache(key|(ecstasyFragmentMediump ? 0x80000000u:0u)|(ecstasyFragmentHalf ? 0x40000000u:0u));!binary.empty()) {
         program.program=glCreateProgram();
         glProgramBinary(program.program,0,binary.data(),static_cast<GLsizei>(binary.size()));
         GLint linked=0;glGetProgramiv(program.program,GL_LINK_STATUS,&linked);
@@ -1232,7 +1247,7 @@ GlProgram& EcstasyVulkanDevice::Storage::Program(std::uint32_t key)
         platform::RecordSessionEvent("renderer.vitagl.link_failed",detail);
         glDeleteProgram(program.program);program.program=0;program.failed=true;return program;
     }
-    if(ecstasyGpuDiag!=2 && ecstasyGpuDiag!=7)GlWriteProgramCache(key|(ecstasyFragmentMediump ? 0x80000000u:0u),program.program);
+    if(ecstasyGpuDiag!=2 && ecstasyGpuDiag!=7)GlWriteProgramCache(key|(ecstasyFragmentMediump ? 0x80000000u:0u)|(ecstasyFragmentHalf ? 0x40000000u:0u),program.program);
     }
     const auto location=[&](const char* name) {return glGetUniformLocation(program.program,name);};
     program.m0=location("u_m0");program.m1=location("u_m1");program.m2=location("u_m2");program.m3=location("u_m3");
