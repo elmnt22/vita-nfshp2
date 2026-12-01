@@ -108,6 +108,13 @@ Start **NFS Hot Pursuit 2** from the LiveArea.
 The Vita buttons map directly to the PS2 pad: face buttons, D-pad,
 Start/Select, L → L1, R → R1, and both analog sticks.
 
+To remap the driving buttons, go to **Options → Controller → Configuration**
+and pick **Custom** (after layouts A–D). Highlight an action, press ✕, then
+press the button you want for it. Pressing a button that's already in use swaps
+the two actions. □ resets Custom to layout A. Steering and Pause are fixed, and
+menus keep their normal buttons. The layout is saved to
+`ux0:data/NFSHP2/controls.cfg`.
+
 ---
 
 ## Options
