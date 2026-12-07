@@ -108,7 +108,7 @@ void raceCarEntryDoSnapshot(RaceCarEntry* entry,const RaceFrame* race,ReplaySnap
     replaySnapshotMoveData(snapshot,&entry->finishPosition,1,1,1);
     replaySnapshotMoveData(snapshot,&entry->advancedLap,1,1,1);
     replaySnapshotMoveData(snapshot,&entry->advancedCheckpoint,1,1,1);
-    replaySnapshotMoveData(snapshot,&entry->updateCounter,2,2,1);
+    replaySnapshotMoveData(snapshot,&entry->lapsLed,2,2,1);
     replaySnapshotMoveData(snapshot,&entry->completionReason,2,2,1);
     replaySnapshotMoveFloat(snapshot,&entry->progress);
     replaySnapshotMoveFloat(snapshot,&entry->progressRate);
@@ -839,7 +839,7 @@ WorldServicesResult raceFrameUpdate(RaceFrame* race)
 
         if (!entry->completionReason && entry->advancedLap && entry->position == 1)
 
-            entry->updateCounter = (int16_t)((uint16_t)entry->updateCounter + 1u);
+            entry->lapsLed = (int16_t)((uint16_t)entry->lapsLed + 1u);
 
     }
 
@@ -1066,7 +1066,7 @@ void raceCarEntryInitialize(RaceCarEntry* entry, Car* car, const RaceFrame* race
         entry->previousBestSegmentTicks[index] = INT32_MAX;
     }
     raceCarEntryUpdate(entry, race);
-    entry->updateCounter = 0;
+    entry->lapsLed = 0;
 }
 
 void raceCarEntryUpdate(RaceCarEntry* entry, const RaceFrame* race)

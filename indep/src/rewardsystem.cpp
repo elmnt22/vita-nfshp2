@@ -14,7 +14,7 @@ namespace {
 struct TaskCarReward {
     std::int32_t id;
     float undamaged;
-    std::int32_t players,mode,opponents,laps,difficulty,checkpoint,cops;
+    std::int32_t players,mode,opponents,laps,difficulty,lapsLed,cops;
     std::int32_t gameType,model,language,description,index;
 };
 // The complete ten actual final-PAL31CFC0 rows. The prior projection is
@@ -131,7 +131,8 @@ bool CompletedTask(const TaskCarReward& task,const FrontendPlayerManager& fronte
     if(task.opponents!=-1 && task.opponents!=parameters.opponentCount)return false;
     if(task.laps!=-1 && task.laps!=parameters.totalLaps)return false;
     if(task.difficulty!=-1 && task.difficulty!=parameters.opponentDifficulty)return false;
-    if(task.checkpoint!=-1 && task.checkpoint!=entry.furthestCheckpoint)return false;
+    // PAL24AD28: task+1C is the number of laps led (entry+10), not a checkpoint.
+    if(task.lapsLed!=-1 && task.lapsLed!=entry.lapsLed)return false;
     if(task.cops!=-1 && task.cops!=(parameters.policeDriverCount>0))return false;
     return true;
 }

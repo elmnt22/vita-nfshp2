@@ -48,7 +48,7 @@ typedef struct RaceCarEntry {
     int8_t furthestLap;
     uint8_t advancedLap;
     uint8_t advancedCheckpoint;
-    int16_t updateCounter;
+    int16_t lapsLed; // PAL entry+10: laps completed in 1st place (task rewards)
     float progress;
     float progressRate;
     float previousPercent;
