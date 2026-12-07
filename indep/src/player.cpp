@@ -1990,8 +1990,8 @@ void carFramePlayerUpdateScoring(CarFramePlayerState* player)
         const bool timed=parameters.raceKind==2 && PlayerTimerActive(parameters.timeLimitTicks) && !parameters.specialPursuit;
         if (!timed && !parameters.pointToPoint) {
             if (!own.lapHadCollision) {carFramePlayerStartScore(player,3);++own.bonusPoints;}
-            else if (entry->position==1)carFramePlayerStartScore(player,entry->previousPosition==1?4:5);
-            else if (!own.lapPenalty && entry->previousPosition>0)carFramePlayerStartScore(player,7);
+            else if (entry->position==1)carFramePlayerStartScore(player,entry->furthestLap==1?4:5); // PAL17E920: LED FIRST LAP only on lap 1
+            else if (!own.lapPenalty && entry->furthestLap>0)carFramePlayerStartScore(player,7); // PAL17E954
             own.lapPenalty=0;own.lapHadCollision=0;
         } else {if (!own.lapPenalty)carFramePlayerStartScore(player,7);own.lapPenalty=0;}
     }
