@@ -147,8 +147,23 @@ void Fatal(const char* msg)
     Claim();
     recordSize = 0;
     PutStr("fatal: "); PutStr(msg); PutStr("\n");
+    // Return addresses on the stack name the caller (e.g. which std::terminate
+    // site): symbolise them as word - (anchor - its ELF address).
+    PutReg("lr", static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(__builtin_return_address(0))));
+    PutReg("anchor vita_crash::Init", static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&Init)));
+    PutStr("\n");
     std::uint32_t low, high;
     PutThread(low, high);
+    const std::uint32_t sp = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0))) & ~3u;
+    if (sp >= low && sp < high) {
+        for (int i = 0; i < 256 && sp + 4 * i + 4 <= high; ++i) {
+            if (i % 8 == 0) { PutHex(sp + 4 * i); PutStr(":"); }
+            PutStr(" ");
+            PutHex(reinterpret_cast<const std::uint32_t*>(static_cast<std::uintptr_t>(sp))[i]);
+            if (i % 8 == 7) PutStr("\n");
+        }
+        PutStr("\n");
+    }
     WriteAndExit();
 }
 
