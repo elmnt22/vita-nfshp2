@@ -303,10 +303,11 @@ void InitDepthSurface(SceGxmDepthStencilSurface& surface,std::uint32_t width,std
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&surface,1.0f);
     sceGxmDepthStencilSurfaceSetBackgroundStencil(&surface,0);
     if(depthOut)*depthOut=depth;
+    // vitaGL writes the words by hand (vglDepthStencilSurfaceInit): the same
+    // as the SDK's except the background mask bit (0x100 in word 4), which
+    // vitaGL leaves clear. Use its words for every surface.
     static bool checked=false;
-    if(!checked) {
-        // The words vitaGL wrote by hand for the same surface.
-        checked=true;
+    {
         std::uint32_t expected[5]{};
         expected[0]=(SCE_GXM_DEPTH_STENCIL_SURFACE_LINEAR&0x11000u)|0x100000u|
             ((stencil ? SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8:SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M)&0x7EEE000u)|((8u*((alignedWidth>>5)-1u))&0x7F8u);
@@ -317,7 +318,7 @@ void InitDepthSurface(SceGxmDepthStencilSurface& surface,std::uint32_t width,std
         char detail[160];std::snprintf(detail,sizeof(detail),"vitagl_match=%d words=%08x %08x %08x %08x %08x",same ? 1:0,
             static_cast<unsigned>(words[0]),static_cast<unsigned>(words[1]),static_cast<unsigned>(words[2]),
             static_cast<unsigned>(words[3]),static_cast<unsigned>(words[4]));
-        Log("hp2gxm.depth_surface",detail);
+        if(!checked) {checked=true;Log("hp2gxm.depth_surface",detail);}
         if(!same)std::memcpy(&surface,expected,sizeof(expected));
     }
 }

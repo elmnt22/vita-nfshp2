@@ -1120,7 +1120,8 @@ std::vector<std::uint8_t> GlReadProgramCache(std::uint32_t key)
     return data;
 }
 // The GXP blocks of a vitaGL program cache file (glGetProgramBinary: the
-// attribute table, then per shader [size][matrix count][matrices][GXP]).
+// attribute table, then per shader [u32 size][size bytes: matrix count,
+// matrices, GXP padded]). size returns the GXP's own size (its header).
 bool GlCachedGxp(const std::vector<std::uint8_t>& data,unsigned shader,const std::uint8_t*& gxp,std::uint32_t& size)
 {
     std::size_t at=4+16*8;
@@ -1128,10 +1129,14 @@ bool GlCachedGxp(const std::vector<std::uint8_t>& data,unsigned shader,const std
         if(at+8>data.size())return false;
         std::uint32_t bytes{},matrices{};
         std::memcpy(&bytes,data.data()+at,4);std::memcpy(&matrices,data.data()+at+4,4);
-        at+=8+static_cast<std::size_t>(matrices)*4;
-        if(at+bytes>data.size())return false;
-        if(index==shader) {gxp=data.data()+at;size=bytes;return true;}
-        at+=bytes;
+        const std::size_t end=at+4+bytes,program=at+8+static_cast<std::size_t>(matrices)*4;
+        if(end>data.size() || program+16>end)return false;
+        if(index==shader) {
+            gxp=data.data()+program;
+            size=sceGxmProgramGetSize(reinterpret_cast<const SceGxmProgram*>(gxp));
+            return program+size<=end;
+        }
+        at=end;
     }
     return false;
 }
