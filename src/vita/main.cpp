@@ -12,7 +12,9 @@
 #include <psp2/io/stat.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/appmgr.h>
-#ifdef HP2_ENABLE_VITAGL
+#if defined(HP2_VITA_GXM)
+#include "src/vita/gxm/hp2gxm.hpp"
+#elif defined(HP2_ENABLE_VITAGL)
 #include <vitaGL.h>
 #endif
 
@@ -745,8 +747,14 @@ int main(int, char**)
         if (g_log) {
             char detail[160];
             std::snprintf(detail, sizeof(detail), "tag=%s vram_free_kb=%u ram_free_kb=%u phycont_free_kb=%u budget_free_kb=%u",
+#if defined(HP2_VITA_GXM)
+                tag, static_cast<unsigned>(hp2gxm::FreeBytes(hp2gxm::Memory::Cdram) / 1024), static_cast<unsigned>(hp2gxm::FreeBytes(hp2gxm::Memory::Ram) / 1024),
+                static_cast<unsigned>(hp2gxm::FreeBytes(hp2gxm::Memory::Phycont) / 1024),
+                static_cast<unsigned>((hp2gxm::FreeBytes(hp2gxm::Memory::Cdram) + hp2gxm::FreeBytes(hp2gxm::Memory::Ram) + hp2gxm::FreeBytes(hp2gxm::Memory::Phycont)) / 1024));
+#else
                 tag, static_cast<unsigned>(vglMemFree(VGL_MEM_VRAM) / 1024), static_cast<unsigned>(vglMemFree(VGL_MEM_RAM) / 1024),
                 static_cast<unsigned>(vglMemFree(VGL_MEM_PHYCONT) / 1024), static_cast<unsigned>(vglMemFree(VGL_MEM_BUDGET) / 1024));
+#endif
             g_log->Line("vita.gpu_memory", detail);
             char heap[192]; vita_heap::Stats(heap, sizeof(heap));
             g_log->Line("vita.heap", heap);
@@ -772,7 +780,11 @@ int main(int, char**)
     });
     try {
         #ifdef HP2_ENABLE_VITAGL
+#if defined(HP2_VITA_GXM)
+        log.Line("vita.start", "native PAL engine, GXM renderer");
+#else
         log.Line("vita.start", "native PAL engine, vitaGL renderer");
+#endif
 #else
         log.Line("vita.start", "native PAL engine, stage1 null renderer");
 #endif
@@ -784,7 +796,10 @@ int main(int, char**)
         SceIoStat shacccg{};
         if (sceIoGetstat("ur0:data/libshacccg.suprx", &shacccg) < 0)
             log.Line("vita.gl", "WARNING ur0:data/libshacccg.suprx missing (run ShaRKF00D)");
+#if !defined(HP2_VITA_GXM)
         vglUseExtraMem(GL_FALSE);
+#endif
+        std::uint32_t parameterBufferBytes = 32u * 1024u * 1024u;
         {
             // A heavy scene (large smoke/dust quads over many tiles plus ~2k
             // draws) can overflow the default 16 MB parameter buffer, which
@@ -792,11 +807,26 @@ int main(int, char**)
             // restores the default for comparison.
             SceIoStat pbuf{};
             const bool small = sceIoGetstat((std::string(kDataDirectory) + "/pbuf16.txt").c_str(), &pbuf) >= 0;
-            vglSetParamBufferSize((small ? 16u : 32u) * 1024u * 1024u);
+            parameterBufferBytes = (small ? 16u : 32u) * 1024u * 1024u;
+#if !defined(HP2_VITA_GXM)
+            vglSetParamBufferSize(parameterBufferBytes);
+#endif
             log.Line("vita.gl", small ? "parameter buffer 16 MB" : "parameter buffer 32 MB");
         }
+#if defined(HP2_VITA_GXM)
+        {
+            hp2gxm::Config gxm;
+            gxm.width = kWidth; gxm.height = kHeight;
+            gxm.parameterBufferBytes = parameterBufferBytes;
+            gxm.ramReserveBytes = 12u * 1024u * 1024u + kBigBlockBudget; // vitaGL's ram_threshold
+            gxm.displayCallback = FlipCallback;
+            gxm.log = [](const char* event, const char* detail) { if (g_log) g_log->Line(event, detail); };
+            if (!hp2gxm::Init(gxm)) throw std::runtime_error("GXM initialisation failed (see hp2gxm.* lines)");
+        }
+#else
         vglInitExtended(4 * 1024 * 1024, kWidth, kHeight, 12 * 1024 * 1024 + static_cast<int>(kBigBlockBudget), SCE_GXM_MULTISAMPLE_NONE);
         vglSetDisplayCallback(FlipCallback);
+#endif
         {
             pthread_t flipThread; pthread_attr_t attributes; pthread_attr_init(&attributes);
             pthread_attr_setstacksize(&attributes, 32 * 1024);
@@ -807,8 +837,13 @@ int main(int, char**)
             char heap[192]; vita_heap::Stats(heap, sizeof(heap));
             log.Line("vita.heap", heap);
         }
+#if defined(HP2_VITA_GXM)
+        hp2gxm::SetVsyncInterval(0);
+        log.Line("vita.gl", "GXM initialized");
+#else
         vglWaitVblankStart(GL_FALSE);
         log.Line("vita.gl", "vitaGL initialized");
+#endif
         hp2::EcstasyVulkanOptions graphicsOptions;
         graphicsOptions.width = kWidth; graphicsOptions.height = kHeight;
         graphicsOptions.logicalWidth = kWidth; graphicsOptions.logicalHeight = kHeight;

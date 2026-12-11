@@ -6471,16 +6471,23 @@ void graphicsNotifyPresentationComplete() noexcept {
 // DMA, console memory or alternate gameplay state is emulated here.
 #if !defined(HP2_ENABLE_VULKAN)
 #include "src/ecstasy/vk_pod.hpp"
+#if defined(HP2_VITA_GXM)
+#include "src/vita/gxm/hp2gxm.hpp"
+#include "src/vita/gxm/hp2_cg_shaders.inc"
+#else
 #include <vitaGL.h>
+#endif
 #include <psp2/gxm.h>
 #include <psp2/kernel/processmgr.h>
 #include <malloc.h>
 #include <psp2/display.h>
+#if !defined(HP2_VITA_GXM)
 extern "C" SceGxmDepthStencilSurface gxm_depth_stencil_surface; // vitaGL's display depth surface
 extern "C" SceGxmRenderTarget* gxm_render_target;               // vitaGL's display render target
 extern "C" SceGxmContext* gxm_context;
 extern "C" SceGxmNotification query_fence;
 extern "C" SceGxmShaderPatcher* gxm_shader_patcher;                 // vitaGL's shader patcher                       // vitaGL: every scene end writes ++value
+#endif
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <pthread.h>
@@ -12881,6 +12888,8 @@ EcstasyVulkanColorReadback EcstasyVulkanDevice::ReadColorTarget(std::int32_t tar
     return storage_->ReadColorTarget(target);
 }
 }
+#elif defined(HP2_VITA_GXM)
+#include "src/ecstasy/ecstasy_gxm.inc"
 #else
 #include "src/ecstasy/ecstasy_gl.inc"
 #endif // HP2_ENABLE_VULKAN Storage
