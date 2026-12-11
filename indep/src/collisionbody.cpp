@@ -784,7 +784,14 @@ uint32_t collisionSplitNow();
 // 2 other: [c] queue queries, [3+c] walk steps, [6+c] contacts queued,
 // [9+c] resolve us, [12+c] resolves; [15] terrain scan us, [16] terrain
 // shapes created, [17] terrain polygons tested, [18] scans.
+#if defined(__GNUC__) || defined(__clang__)
+#define HP2_PREFETCH(address) __builtin_prefetch(address)
+#else
+#define HP2_PREFETCH(address) ((void)(address))
+#endif
 uint64_t collisionKindStats[20]{};
+// Prefetch-ahead in the terrain candidate scan (exact; 2026-12-10 plan 3a).
+int collisionTerrainPrefetch=1;
 int collisionPairClass(const CollisionPair* pair)
 {
     const int a=pair->first->shape->kind,b=pair->second->shape->kind;
@@ -1097,7 +1104,14 @@ static void collisionSystemFindTerrainPairsBody(CollisionSystem* system, Collisi
     if (system->terrainCapacity>160) {occupiedOverflow.resize(system->terrainCapacity);occupiedList=occupiedOverflow.data();}
     for (size_t current=0;current<system->terrainCapacity;++current)
         if (system->terrainShapes[current].occupied) occupiedList[occupiedCount++]=system->terrainShapes[current].polygon;
+    // Exact: the scan only rejects about 97% of the cached polygons on XY
+    // bounds, so it is bound on fetching each scattered polygon's bounds
+    // line. Prefetch a few polygons ahead (terrain_prefetch_off.txt = 0).
+    const size_t prefetchCount=surface->polygonCount;
+    if (collisionTerrainPrefetch)
+        for (size_t ahead=0;ahead<4 && ahead<prefetchCount;++ahead) HP2_PREFETCH(&surface->polygons[ahead]->minimum[0]);
     for (size_t index=0;index<surface->polygonCount;++index) {
+        if (collisionTerrainPrefetch && index+4<prefetchCount) HP2_PREFETCH(&surface->polygons[index+4]->minimum[0]);
         TerrainPolygon* polygon=surface->polygons[index];
         // The original candidate predicate is (not resident && XY overlap &&
         // crosses plane). Only check the resident terrain owner for polygons
