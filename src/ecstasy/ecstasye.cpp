@@ -5934,6 +5934,12 @@ std::uint32_t ecstasyGeometryPrewarmBurst=0;
 std::uint32_t ecstasyGeometryPrewarmWindow=0;
 // Timed mode: hand a strip this many seals before its recorded first use.
 std::uint32_t ecstasyGeometryPrewarmLookahead=300;
+// Burst only (Vita default since 2026-12-11; geometry_prewarm_on.txt = the
+// full timed mode): only the world's first hand-out (strips first used in
+// the window, prepared behind the loading screen, when the cache is nearly
+// empty) runs; nothing is prewarmed mid-race, where the lookahead evicted
+// strips in view. Covers the race GO cut (2120 new strips, ~175 ms Gather).
+int ecstasyGeometryPrewarmBurstOnly=0;
 int ecstasyGeometryPrewarm=[] {
 #if !defined(__vita__) && !defined(__SWITCH__)
     if(const char* value=std::getenv("HP2_GEOMETRY_PREWARM"))return std::atoi(value);
@@ -6057,11 +6063,12 @@ void EcstasyFrame::CollectGeometryPrewarm()
         state.root=root;state.rootRevision=root->bindingRevision;
         std::vector<std::pair<std::uint32_t,PrewarmStrip>> fresh;
         const bool timed=ecstasyGeometryPrewarmWindow!=0;
+        const bool skipQueue=ecstasyGeometryPrewarmBurstOnly && !state.burst;
         // Queue the listed strips of every newly present solid.
         for(const auto* catalogue=root;catalogue;catalogue=catalogue->nextCatalogue)
             for(std::size_t at=0;at<catalogue->solidCount;++at) {
                 const auto& solid=catalogue->solids[at];
-                if(!solid.key || !solid.geometry || state.doneSolids.count(solid.key))continue;
+                if(skipQueue || !solid.key || !solid.geometry || state.doneSolids.count(solid.key))continue;
                 const auto listed=state.bySolid.find(solid.key);
                 if(listed==state.bySolid.end())continue;
                 state.doneSolids.insert(solid.key);
@@ -6105,6 +6112,7 @@ void EcstasyFrame::CollectGeometryPrewarm()
     while(state.handed.size()<handLimit && !state.queue.empty() && (!timed || state.queue.back().first<=horizon)) {
         state.handed.push_back(state.queue.back().second);state.queue.pop_back();
     }
+    if(burst && ecstasyGeometryPrewarmBurstOnly)state.queue.clear();
     prewarmStrips_=state.handed;
     if(root)geometryPrewarmWorldFrame.fetch_add(1,std::memory_order_relaxed);
     if(++state.sealsSinceFlush>=300 && !state.appended.empty() && !state.flushing.load(std::memory_order_acquire)) {

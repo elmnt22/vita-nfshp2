@@ -133,7 +133,6 @@ public:
     FlailerPackageResource& PackageRoot() noexcept;
     void DeleteAllStrips();
     FlailerStripPool& StripPool() noexcept;
-    const std::vector<std::uint8_t>& Authored() const noexcept;
 
 private:
     FlailerResources(std::vector<std::vector<std::uint8_t>> bundles,

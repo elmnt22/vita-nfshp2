@@ -784,7 +784,17 @@ void ResourceLoader::RetireResourceFile(ResourceFile* file,bool terminal)
     }
     logResourceEvent("resource.unload.begin",data.filename,data.bindings.kind,data.type,data.flags,
         0,data.physical.range.Size(),service.pendingFiles);
+    // Diagnostic split of the retire (resource.unload.split): which owner's
+    // destruction or fixup dominates the race GO unload hitch.
+    double splitMs[6]{};
+    auto splitMark=std::chrono::steady_clock::now();
+    const auto split=[&](int slot) {
+        if(!platform::nativeDiagnosticsEnabled)return;
+        const auto now=std::chrono::steady_clock::now();
+        splitMs[slot]+=std::chrono::duration<double,std::milli>(now-splitMark).count();splitMark=now;
+    };
     data.animationData.reset();
+    split(0);
     if (data.frontendData) {data.frontendData->Release();data.frontendData.reset();}
     if (data.globalData) {
         for (const auto& other:service.ordered)
@@ -793,7 +803,11 @@ void ResourceLoader::RetireResourceFile(ResourceFile* file,bool terminal)
         data.globalData->Release();data.globalData.reset();
     }
     data.animationData.reset();
-    data.positionMarkers.reset();data.damage.reset();data.collisionObjects.reset();data.modelData.reset();
+    split(0);
+    data.positionMarkers.reset();data.damage.reset();data.collisionObjects.reset();
+    split(1);
+    data.modelData.reset();
+    split(2);
     if(data.trackData) {
         if(terminal)data.trackData->ReleaseForShutdown(service.shutdownFailure);
         else data.trackData->Release();
@@ -810,8 +824,17 @@ void ResourceLoader::RetireResourceFile(ResourceFile* file,bool terminal)
             data.cameraIdentity.c_str(),data.bindings.cameraGroup);
         data.cameraData=false;data.cameraIdentity.clear();
     }
+    split(3);
     std::vector<std::uint8_t>().swap(data.data);data.shared={};
+    split(4);
     if(!terminal)service.registry.PostLoadFixup();
+    split(5);
+    if(platform::nativeDiagnosticsEnabled) {
+        char detail[160];std::snprintf(detail,sizeof(detail),
+            "animation_frontend_ms=%.2f markers_damage_collision_ms=%.2f model_ms=%.2f track_camera_ms=%.2f bytes_ms=%.2f fixup_ms=%.2f",
+            splitMs[0],splitMs[1],splitMs[2],splitMs[3],splitMs[4],splitMs[5]);
+        platform::RecordSessionEvent("resource.unload.split",detail);
+    }
     if (!data.loaded) {
         Require(service.pendingFiles!=0,"Failed ResourceFile count underflow");
         --service.pendingFiles;
