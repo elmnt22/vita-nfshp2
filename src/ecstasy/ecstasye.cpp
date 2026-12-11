@@ -3826,6 +3826,8 @@ int ecstasyDiscardSink=[] {
 #endif
     return 1;
 }();
+// Opt-in visual cut (2026-12-10 plan item 6c, Vita mirror_skids_off.txt), default off.
+int ecstasyMirrorSkidsOff=0;
 #if defined(__vita__) || defined(__SWITCH__)
 int ecstasySceneJobsSerial=0; // Vita default 1 (main.cpp)
 #else
@@ -5479,7 +5481,9 @@ void EcstasyDisplayFrame(const EcstasySceneBindings& scene,EcstasyFrame& frame)
         // PAL1132C4 -> RenderClans1AB810 consumes the original world's
         // live SkidSets on primary views1..3. The source1AACC0 polygons
         // already contain world positions and the authored material texture.
-        if(i<4 && simulation && simulation->world) {
+        // Opt-in visual cut (Vita mirror_skids_off.txt): no skid marks in the
+        // rear-view mirror (view 3).
+        if(i<4 && simulation && simulation->world && !(ecstasyMirrorSkidsOff && view.id==3)) {
             // Reused across views/frames; per thread (the async mirror captures on a helper).
             static thread_local std::vector<SkidRenderQuad> skidQuadsSlot;auto& skidQuads=skidQuadsSlot;skidQuads.clear();
             WorldClans(*simulation->world).PrepareRender(view.matrices.worldToClip,view,skidQuads,
