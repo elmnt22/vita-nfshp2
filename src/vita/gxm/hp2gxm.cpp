@@ -315,7 +315,7 @@ void InitDepthSurface(SceGxmDepthStencilSurface& surface,std::uint32_t width,std
         expected[3]=0x3F800000u;expected[4]=0x200u;
         const bool same=std::memcmp(&surface,expected,sizeof(expected))==0;
         const auto* words=reinterpret_cast<const std::uint32_t*>(&surface);
-        char detail[160];std::snprintf(detail,sizeof(detail),"vitagl_match=%d words=%08x %08x %08x %08x %08x",same ? 1:0,
+        char detail[160];std::snprintf(detail,sizeof(detail),"sdk_matches_vitagl=%d sdk_words=%08x %08x %08x %08x %08x (vitaGL words used)",same ? 1:0,
             static_cast<unsigned>(words[0]),static_cast<unsigned>(words[1]),static_cast<unsigned>(words[2]),
             static_cast<unsigned>(words[3]),static_cast<unsigned>(words[4]));
         if(!checked) {checked=true;Log("hp2gxm.depth_surface",detail);}

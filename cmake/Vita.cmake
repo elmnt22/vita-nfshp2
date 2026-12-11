@@ -22,7 +22,7 @@ if(HP2_VITA_GL)
         "-Wno-subobject-linkage;-Wno-unused-function;-Wno-overflow")
     # HP2_VITA_GXM: the port's own GXM layer (src/vita/gxm, ecstasy_gxm.inc)
     # in place of vitaGL; same programs, state and scene handling.
-    option(HP2_VITA_GXM "Render through the port's own GXM layer instead of vitaGL" OFF)
+    option(HP2_VITA_GXM "Render through the port's own GXM layer instead of vitaGL (OFF = vitaGL fallback)" ON)
 endif()
 if(HP2_VITA_GL AND HP2_VITA_GXM)
     target_compile_definitions(NFSHP2Core PUBLIC HP2_VITA_GXM=1)
