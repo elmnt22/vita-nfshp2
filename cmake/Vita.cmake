@@ -20,6 +20,16 @@ if(HP2_VITA_GL)
     # Storage is MSVC/Switch-only); some Vulkan-only helpers are unused here.
     set_source_files_properties(src/ecstasy/ecstasye.cpp PROPERTIES COMPILE_OPTIONS
         "-Wno-subobject-linkage;-Wno-unused-function;-Wno-overflow")
+    # HP2_VITA_GXM: the port's own GXM layer (src/vita/gxm, ecstasy_gxm.inc)
+    # in place of vitaGL; same programs, state and scene handling.
+    option(HP2_VITA_GXM "Render through the port's own GXM layer instead of vitaGL" OFF)
+endif()
+if(HP2_VITA_GL AND HP2_VITA_GXM)
+    target_compile_definitions(NFSHP2Core PUBLIC HP2_VITA_GXM=1)
+    set(HP2_VITA_GL_LIBS vitashark SceShaccCgExt SceShaccCg_stub taihen_stub
+        SceKernelDmacMgr_stub SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub
+        SceIofilemgr_stub mathneon)
+elseif(HP2_VITA_GL)
     # Own vitaGL build (native/deps/vitaGL_hp2: NO_DEBUG=1 HAVE_VERTEX_LAYOUT_CACHE=1
     # + HP2 fast paths); OFF links the stock VitaSDK library.
     option(HP2_OWN_VITAGL "Link native/deps/vitaGL_hp2/libvitaGL.a" ON)
@@ -38,6 +48,9 @@ endif()
 # kubridge crash handler: weak imports, so the eboot loads without kubridge.skprx.
 enable_language(ASM)
 add_executable(NFSHP2 src/vita/main.cpp src/vita/audio.cpp src/vita/selftest.cpp src/vita/fastclock.cpp src/vita/crash.cpp src/vita/alloccensus.cpp src/vita/pgo.cpp src/vita/kubridge/kubridge_stub.S)
+if(HP2_VITA_GL AND HP2_VITA_GXM)
+    target_sources(NFSHP2 PRIVATE src/vita/gxm/hp2gxm.cpp)
+endif()
 target_compile_options(NFSHP2 PRIVATE -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard)
 target_link_libraries(NFSHP2 PRIVATE -Wl,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv
     -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=malloc_usable_size
