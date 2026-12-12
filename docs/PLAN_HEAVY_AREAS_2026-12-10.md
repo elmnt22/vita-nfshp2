@@ -1,6 +1,6 @@
 # Plan: heavy-area fps, six items (2026-12-10)
 
-Status: PLAN, awaiting the user's go. Follows `PLAN_30FPS_2026-11-24.md` and the 11-28 review (c8d486a9).
+Status: DONE 2026-12-11 (see Results at the end). Was: PLAN, approved unattended. Follows `PLAN_30FPS_2026-11-24.md` and the 11-28 review (c8d486a9).
 
 ## Where we are
 
@@ -144,3 +144,25 @@ Total about 13-18 working days. Items 2-4 are independent PC work and can run be
 - Exact items 1-5: about 4-10 ms off heavy-window game-thread time, plus the two race-start hitches gone.
 - At the low end, track 21 drops from about 2% to about 1% late. At the high end, heavy windows stay under 33 ms and late flips are near the noise floor (about 0.3%).
 - Visual cuts 6a-6c: perhaps another 1-3 ms, depending on what the user picks.
+
+
+## Results (2026-12-11)
+
+- 5a vitaGL removal: own GXM layer is the default (f15500e2). Device: GL thread 5.4 -> 3.8 ms on track 21,
+  replay 45.2 -> 46.0 fps uncapped; all 10 GXP variants byte-identical to vitaGL's. `-DHP2_VITA_GXM=OFF` keeps vitaGL.
+- PGO retrained on the GXM build (3 streams: d21, d45, race replay). Neutral to slightly better:
+  21 1.57% (avg of 2) vs 1.60%, 45 0.58% vs 0.65%, replay 0.08% vs 0.11% late. Kept.
+- Race GO hitch fixed (7cdcb709); terrain scan prefetch exact (29f48f2a).
+- No-gos: terrain grid, scenery flatten, mirror on core 2, road blob shadow, AI specular off, 3b early-out.
+  6b single-pass specular skipped (25-98 draws/frame, too small).
+- 30 fps sweep, demo bench 232 s each, late-flip %:
+
+| Track | 11 | 12 | 13 | 21 | 22 | 23 | 24 | 31 | 32 | 33 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| late % | 0.30 | 0.19 | 0.08 | ~1.57 | 0.16 | 0.24 | 1.35 | 0.11 | 0.17 | 0.13 |
+
+| Track | 41 | 42 | 43 | 45 | 61 | 62 | 63 | 64 |
+|---|---|---|---|---|---|---|---|---|
+| late % | 0.14 | 0.57 | 0.11 | 0.58 | 0.13 | 0.30 | 0.19 | 0.09 |
+
+Heaviest remaining: 21 and 24 (both ~1.4-1.6% late); every other track is under 0.6%.
