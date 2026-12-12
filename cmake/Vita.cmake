@@ -47,7 +47,9 @@ endif()
 
 # kubridge crash handler: weak imports, so the eboot loads without kubridge.skprx.
 enable_language(ASM)
-add_executable(NFSHP2 src/vita/main.cpp src/vita/audio.cpp src/vita/selftest.cpp src/vita/fastclock.cpp src/vita/crash.cpp src/vita/alloccensus.cpp src/vita/pgo.cpp src/vita/kubridge/kubridge_stub.S)
+add_executable(NFSHP2 src/vita/main.cpp src/vita/audio.cpp src/vita/selftest.cpp src/vita/fastclock.cpp src/vita/crash.cpp src/vita/alloccensus.cpp src/vita/pgo.cpp src/vita/splash.cpp src/vita/kubridge/kubridge_stub.S)
+# Boot splash: the PNG is #embed-ded into the eboot (decoded with zlib at boot).
+set_source_files_properties(src/vita/splash.cpp PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/livearea/splash.png")
 if(HP2_VITA_GL AND HP2_VITA_GXM)
     target_sources(NFSHP2 PRIVATE src/vita/gxm/hp2gxm.cpp)
 endif()
@@ -56,7 +58,7 @@ target_link_libraries(NFSHP2 PRIVATE -Wl,--wrap=_ZNSt6chrono3_V212steady_clock3n
     -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=malloc_usable_size
     -Wl,--start-group NFSHP2Engine NFSHP2Core ${HP2_VITA_GL_LIBS} -Wl,--end-group
     SceCtrl_stub ScePower_stub SceAppUtil_stub SceSysmodule_stub
-    SceKernelThreadMgr_stub SceRtc_stub SceAudio_stub
+    SceKernelThreadMgr_stub SceRtc_stub SceAudio_stub z
     -Wl,--whole-archive pthread -Wl,--no-whole-archive m)
 
 # Whole-program optimization: the engine is C-style with many tiny cross-TU

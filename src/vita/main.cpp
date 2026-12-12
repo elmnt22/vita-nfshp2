@@ -40,6 +40,7 @@
 #include "indep/inc/CustomControls.hpp"
 #include "audio.hpp"
 #include "alloccensus.hpp"
+#include "splash.hpp"
 namespace vita_clock { extern bool census; void Note(const void*) noexcept; void Dump(char*, std::size_t) noexcept; }
 extern int bMatrixNeonEnabled;
 namespace vita_selftest { void Run(void (*log)(const char*, const char*)); }
@@ -688,6 +689,8 @@ int main(int, char**)
     scePowerSetBusClockFrequency(222);
     scePowerSetGpuClockFrequency(222);
     scePowerSetGpuXbarClockFrequency(166);
+    // Boot splash first, before any loading; held for 2 s (FinishSplash).
+    vita_splash::ShowSplash();
     // Main/game thread owns core 0; engine scene workers use cores 1-2.
     sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_0);
     mainThreadPriority = sceKernelGetThreadCurrentPriority();
@@ -813,6 +816,8 @@ int main(int, char**)
 #endif
             log.Line("vita.gl", small ? "parameter buffer 16 MB" : "parameter buffer 32 MB");
         }
+        log.Line("vita.splash", "hold 2 s");
+        vita_splash::FinishSplash(2000000);
 #if defined(HP2_VITA_GXM)
         {
             hp2gxm::Config gxm;
@@ -1614,6 +1619,7 @@ int main(int, char**)
         watchdogStop = true; watchdog.join();
     } catch (const std::exception& error) {
         log.Line("vita.fatal", error.what());
+        vita_splash::FinishSplash(0);
         sceKernelDelayThread(1000000);
     }
     log.Flush();
