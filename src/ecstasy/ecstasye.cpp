@@ -224,6 +224,9 @@ float ecstasyParticleNearFadeStart=0.15f,ecstasyParticleNearFadeEnd=0.45f; // Vi
 // The burnout cloud at the start line is meant to swallow the camera: the world
 // step holds the fade off from the countdown until 3 s after GO.
 std::atomic<bool> ecstasyParticleFadeHold{false};
+// Smoke recorder (test builds, HP2_SMOKE_RECORDER): the world step's view of
+// the race start: race stage, ticks since GO, live particles and groups.
+std::atomic<int> ecstasySmokeStage{0},ecstasySmokeTicks{0},ecstasySmokeParticles{0},ecstasySmokeGroups{0};
 int ecstasyParticleMirrorCull=1; // Vita particle_mirror_on.txt = 0
 int nativeMirrorTargetId=-1;
 // Diagnostic: per-frame gather category split, logged for gathers over the threshold (Vita gather_detail.txt "<ms>").
@@ -6498,6 +6501,7 @@ extern "C" SceGxmShaderPatcher* gxm_shader_patcher;                 // vitaGL's 
 #endif
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/sysmem.h>
 #include <pthread.h>
 #include <exception>
 #else

@@ -26,6 +26,11 @@ if(HP2_VITA_GL)
 endif()
 if(HP2_VITA_GL AND HP2_VITA_GXM)
     target_compile_definitions(NFSHP2Core PUBLIC HP2_VITA_GXM=1)
+    # Test builds only: records the smoke around GO (ecstasy_gxm.inc, smokerec).
+    option(HP2_SMOKE_RECORDER "Record the race-start smoke to ux0:data/NFSHP2/smoke_N.*" OFF)
+    if(HP2_SMOKE_RECORDER)
+        set_property(SOURCE src/ecstasy/ecstasye.cpp APPEND PROPERTY COMPILE_DEFINITIONS HP2_SMOKE_RECORDER=1)
+    endif()
     set(HP2_VITA_GL_LIBS vitashark SceShaccCgExt SceShaccCg_stub taihen_stub
         SceKernelDmacMgr_stub SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub
         SceIofilemgr_stub mathneon)

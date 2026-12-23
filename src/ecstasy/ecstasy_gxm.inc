@@ -1157,6 +1157,79 @@ int ecstasyGpuDiag=0;
 int ecstasyScissorElide=1;
 int ecstasyFragmentHalf=0; // Vita frag_half.txt (A/B: rgb modulate in Cg half)
 int ecstasyFragmentMediump=0; // Vita frag_mediump.txt (A/B: GPU fragment cost)
+#if defined(HP2_SMOKE_RECORDER)
+// Test builds only: what the Vita really shows around GO. From the countdown
+// until 2.5 s after GO, one text row per displayed frame and a 160x90 copy of
+// the screen every third frame, kept in memory and written afterwards by a
+// low-priority thread (ux0:data/NFSHP2/smoke_N.txt, smoke_N.bin). Race starts
+// 1, 2, 3 (then again) draw the smoke as usual, without quarter resolution,
+// and at full resolution, only while recording.
+extern std::atomic<int> ecstasySmokeStage,ecstasySmokeTicks,ecstasySmokeParticles,ecstasySmokeGroups;
+namespace smokerec {
+constexpr unsigned kWidth=160,kHeight=90,kShots=60,kRows=260,kStarts=6;
+constexpr unsigned kShotBytes=kWidth*kHeight*2u,kTextBytes=96u*1024u;
+struct Row {std::uint32_t micros,copyMicros;int stage,ticks,particles,groups,hold,half,divisor,shot;float screens;
+    unsigned quads,alphaMean,alphaMax,targetMean,targetMax;};
+struct Block {char text[kTextBytes];std::uint16_t shots[kShots][kWidth*kHeight];};
+int start=0,lastStage=0;bool recording=false;std::uint64_t began=0;unsigned rows=0,shots=0;
+std::array<Row,kRows> row{};Block* block=nullptr;SceUID memory=-1;
+struct Job {Block* block;SceUID memory;unsigned text,shots;int start;} job{};
+std::atomic<bool> writing{false};
+int Mode() {return recording ? (start-1)%3:0;} // 0 as usual, 1 no quarter, 2 full resolution
+int Write(SceSize,void*)
+{
+    char path[64];
+    const auto put=[&](const char* extension,const void* data,unsigned bytes) {
+        std::snprintf(path,sizeof(path),"ux0:data/NFSHP2/smoke_%d.%s",job.start,extension);
+        const SceUID file=sceIoOpen(path,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);
+        if(file>=0) {sceIoWrite(file,data,bytes);sceIoClose(file);}
+    };
+    put("txt",job.block->text,job.text);put("bin",job.block->shots,job.shots*kShotBytes);
+    sceKernelFreeMemBlock(job.memory);
+    writing.store(false,std::memory_order_release);
+    return sceKernelExitDeleteThread(0);
+}
+void Begin()
+{
+    if(start>=static_cast<int>(kStarts) || writing.load(std::memory_order_acquire))return;
+    void* base=nullptr;
+    memory=sceKernelAllocMemBlock("smoke_recorder",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,(sizeof(Block)+0xFFFu)&~0xFFFu,nullptr);
+    if(memory<0 || sceKernelGetMemBlockBase(memory,&base)<0) {
+        if(memory>=0)sceKernelFreeMemBlock(memory);
+        platform::RecordSessionEvent("debug.smoke_recorder","no memory");return;
+    }
+    block=static_cast<Block*>(base);++start;rows=shots=0;began=sceKernelGetSystemTimeWide();recording=true;
+    char detail[48];std::snprintf(detail,sizeof(detail),"start=%d mode=%d",start,Mode());
+    platform::RecordSessionEvent("debug.smoke_recorder",detail);
+}
+void End()
+{
+    const int mode=Mode();recording=false;
+    unsigned used=static_cast<unsigned>(std::snprintf(block->text,kTextBytes,"start=%d mode=%d rows=%u shots=%u size=%ux%u\n",start,mode,rows,shots,kWidth,kHeight));
+    for(unsigned at=0;at<rows && used+220u<kTextBytes;++at) {
+        const auto& r=row[at];
+        used+=static_cast<unsigned>(std::snprintf(block->text+used,kTextBytes-used,
+            "ms=%.1f stage=%d go_ms=%.0f live=%d groups=%d hold=%d screens=%.2f quads=%u alpha=%u/%u half=%d div=%d target=%u/%u shot=%d copy_us=%u\n",
+            r.micros*0.001,r.stage,r.ticks*0.25,r.particles,r.groups,r.hold,r.screens,r.quads,r.alphaMean,r.alphaMax,r.half,r.divisor,
+            r.targetMean,r.targetMax,r.shot,static_cast<unsigned>(r.copyMicros)));
+    }
+    job={block,memory,used,shots,start};writing.store(true,std::memory_order_release);
+    const SceUID thread=sceKernelCreateThread("smoke_recorder",Write,191,0x4000,0,0,nullptr);
+    if(thread<0 || sceKernelStartThread(thread,0,nullptr)<0) {
+        sceKernelFreeMemBlock(memory);writing.store(false,std::memory_order_release);
+        platform::RecordSessionEvent("debug.smoke_recorder","no writer thread");
+    }
+    block=nullptr;
+}
+// Before the frame's passes: start on the first countdown frame.
+void Frame()
+{
+    const int stage=ecstasySmokeStage.load(std::memory_order_relaxed);
+    if(!recording && stage==3 && lastStage!=3)Begin();
+    lastStage=stage;
+}
+}
+#endif
 GlProgram& EcstasyVulkanDevice::Storage::Program(std::uint32_t key)
 {
     auto& program=programs[key];
@@ -1907,6 +1980,9 @@ void EcstasyVulkanDevice::Storage::Submit(GlFramePacket& packet)
             (blend.destination==GL_ONE_MINUS_SRC_ALPHA || blend.destination==GL_ONE);
     };
     lastFrameHalf=false;
+#if defined(HP2_SMOKE_RECORDER)
+    smokerec::Frame();
+#endif
     // Pass profile (with gpu_timeline.txt): where the GL thread's pass time goes.
     static double profBind=0,profHalf=0,profPre=0,profIssue=0,profSync=0,profPass=0,profDraws=0;static unsigned profFrames=0;
     const bool prof=ecstasyGxmProf!=0;
@@ -1920,6 +1996,10 @@ void EcstasyVulkanDevice::Storage::Submit(GlFramePacket& packet)
             for(const auto index:targetBatches[0])if(halfEligible(batches[index])) {halfFrame=true;break;}
         // Screen-filling smoke (user-approved 2026-11-20): quarter resolution.
         halfDivisor=ecstasyQuarterResMinScreens>0.0 && packet.particleScreens>=ecstasyQuarterResMinScreens ? 4u:2u;
+#if defined(HP2_SMOKE_RECORDER)
+        if(smokerec::Mode()==1)halfDivisor=2u;
+        else if(smokerec::Mode()==2)halfFrame=false;
+#endif
         if(halfFrame && halfDivisor==4u)++quarterFrames;
         // One split per frame: give it the run with the most particle
         // indices. A blended non-particle draw (2026-11-24 replay: every
@@ -2567,6 +2647,61 @@ void EcstasyVulkanDevice::Storage::Submit(GlFramePacket& packet)
         }
         ++nextDisplayShot;
     }
+#if defined(HP2_SMOKE_RECORDER)
+    if(smokerec::recording) {
+        using namespace smokerec;
+        const auto now=sceKernelGetSystemTimeWide();
+        if(rows<kRows) {
+            auto& r=row[rows];r={};
+            r.micros=static_cast<std::uint32_t>(now-began);r.stage=ecstasySmokeStage.load(std::memory_order_relaxed);
+            r.ticks=ecstasySmokeTicks.load(std::memory_order_relaxed);r.particles=ecstasySmokeParticles.load(std::memory_order_relaxed);
+            r.groups=ecstasySmokeGroups.load(std::memory_order_relaxed);r.hold=ecstasyParticleFadeHold.load(std::memory_order_relaxed) ? 1:0;
+            r.half=lastFrameHalf ? 1:0;r.divisor=static_cast<int>(halfDivisor);r.shot=-1;r.screens=static_cast<float>(packet.particleScreens);
+            // Opacity of the smoke quads sent this frame (one corner each), 0..1000.
+            double sum=0.0,most=0.0;
+            for(const auto index:targetBatches[0]) {
+                const auto& batch=batches[index];
+                if(!batch.particle || !batch.indexed || batch.residentGeometry || static_cast<std::size_t>(batch.first)+batch.count>packet.indices.size())continue;
+                for(std::uint32_t at=0;at<batch.count;at+=6u) {
+                    const auto vertex=packet.indices[batch.first+at];
+                    if(vertex>=packet.vertices.size())continue;
+                    const double alpha=packet.vertices[vertex].color[3];sum+=alpha;most=std::max(most,alpha);++r.quads;
+                }
+            }
+            if(r.quads)r.alphaMean=static_cast<unsigned>(std::max(0.0,sum/r.quads*1000.0));
+            r.alphaMax=static_cast<unsigned>(std::max(0.0,most*1000.0));
+            // The reduced-resolution buffer itself (0..255). The GPU may still
+            // be drawing it: judge by the trend over frames, not by one row.
+            const auto& target=halfTargets[halfTargetCurrent].texture;
+            if(lastFrameHalf && target.data) {
+                const auto* pixels=static_cast<const volatile std::uint32_t*>(target.data);
+                const std::uint32_t stride=(target.width+7u)&~7u;std::uint32_t total=0,top=0;
+                for(std::uint32_t y=0;y<9u;++y)for(std::uint32_t x=0;x<16u;++x) {
+                    const std::uint32_t alpha=pixels[(target.height*(2u*y+1u)/18u)*stride+target.width*(2u*x+1u)/32u]>>24;
+                    total+=alpha;top=std::max(top,alpha);
+                }
+                r.targetMean=total/144u;r.targetMax=top;
+            }
+            if(rows%3u==0 && shots<kShots) {
+                SceDisplayFrameBuf frameBuffer{};frameBuffer.size=sizeof(frameBuffer);
+                if(sceDisplayGetFrameBuf(&frameBuffer,SCE_DISPLAY_SETBUF_NEXTFRAME)>=0 && frameBuffer.base) {
+                    const auto* source=static_cast<const std::uint32_t*>(frameBuffer.base);auto* out=block->shots[shots];
+                    for(unsigned y=0;y<kHeight;++y) {
+                        const auto* line=source+static_cast<std::size_t>(y*frameBuffer.height/kHeight)*frameBuffer.pitch;
+                        for(unsigned x=0;x<kWidth;++x) {
+                            const auto pixel=line[x*frameBuffer.width/kWidth];
+                            *out++=static_cast<std::uint16_t>(((pixel&0xF8u)<<8)|((pixel>>5)&0x7E0u)|((pixel>>19)&0x1Fu));
+                        }
+                    }
+                    r.shot=static_cast<int>(shots++);
+                }
+            }
+            r.copyMicros=static_cast<std::uint32_t>(sceKernelGetSystemTimeWide()-now);++rows;
+        }
+        const int stage=ecstasySmokeStage.load(std::memory_order_relaxed),ticks=ecstasySmokeTicks.load(std::memory_order_relaxed);
+        if(rows>=kRows || (stage!=3 && stage!=4) || (stage==4 && ticks>=10000) || now-began>9000000u)End();
+    }
+#endif
     glRenderStage=0;
     const auto presentMs=milliseconds(Clock::now()-submitDone);
     const auto totalMs=milliseconds(Clock::now()-renderBegin);

@@ -15,6 +15,7 @@ std::array<double,4> worldCollisionSubPhaseMs{};
 // Diagnostic split of collisionSystemStep: obsolete+find, queue, resolve loop, tail.
 void collisionWitnessMemoTick();
 namespace hp2 { extern std::atomic<bool> ecstasyParticleFadeHold; } // renderer: no near-camera particle fade
+namespace hp2 { extern std::atomic<int> ecstasySmokeStage,ecstasySmokeTicks,ecstasySmokeParticles,ecstasySmokeGroups; } // smoke recorder
 std::array<double,4> worldCollisionSolveMs{};
 #include "indep/inc/World.hpp"
 #include "indep/inc/RaceCoordinator.hpp"
@@ -667,6 +668,10 @@ WorldSimulationResult worldDoTimestep(WorldSimulation* simulation, float elapsed
         const auto* race=simulation->race;
         hp2::ecstasyParticleFadeHold.store(race && (race->state==2 || race->state==3 ||
             (race->state==4 && race->elapsedTicks<3*4000)),std::memory_order_relaxed);
+        hp2::ecstasySmokeParticles.store(static_cast<int>(simulation->particles->particleCount),std::memory_order_relaxed);
+        hp2::ecstasySmokeGroups.store(static_cast<int>(simulation->particles->groupCount),std::memory_order_relaxed);
+        hp2::ecstasySmokeTicks.store(race && race->state==4 ? race->elapsedTicks:0,std::memory_order_relaxed);
+        hp2::ecstasySmokeStage.store(race ? race->state:0,std::memory_order_relaxed);
     }
     if(profile)profile->effectsMs+=std::chrono::duration<double,std::milli>(phaseStart-effectsStart).count();
     /* PAL14E190..14E1BC visits every car for132A70. Its complete body is
