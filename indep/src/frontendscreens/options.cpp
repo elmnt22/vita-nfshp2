@@ -1433,9 +1433,14 @@ public:
     CreditsLine(FlailerUiState& ui,FlailerTextChunk& text):ui_(ui),text_(text) {}
     float SetLanguageID(std::int32_t id,float y)
     {
-        std::array<char,256> display{};std::uint32_t color=0,font=0;
         const auto* localized=ui_.language->GetString(id);
         Require(localized,"Credits line has no authored translation");
+        return SetLine(localized,static_cast<std::uint32_t>(id),y);
+    }
+    // id 0: a line of the port's own credit, not in the language file.
+    float SetLine(const char* localized,std::uint32_t id,float y)
+    {
+        std::array<char,256> display{};std::uint32_t color=0,font=0;
         ParseCreditsColors(color,font,display.data(),display.size(),localized);
         text_.SetColor(color?color:0x80808080u);
         if (font==hashString("FONT_IMPACTBIG") || font==hashString("FONT_IMPACTNORMAL")) {
@@ -1444,7 +1449,7 @@ public:
             text_.SetScaleX(1.0f);text_.SetScaleY(1.0f);text_.fontKey=hashString("FONT_STATS");
         }
         text_.updateKind=1;
-        if (color || font)text_.SetString(display.data());else text_.SetLanguageID(static_cast<std::uint32_t>(id));
+        if (color || font || !id)text_.SetString(display.data());else text_.SetLanguageID(id);
         text_.SetTopLeftY(y);text_.SetClipToPoly(0xa94bd818u);
         return ui_.resources->ScaledTextHeight(text_);
     }
@@ -1508,6 +1513,20 @@ private:
     bool choose_{true};
     FlailerAlphaAnimation secondAlpha_,firstAlpha_;
 };
+// The port's own credit (src/vita/NOTICE.txt: please keep it), ahead of the
+// game's credits and in their format ($FONT, $RGB; 128 is full colour). The
+// game's fonts have no @ and no underscore: the name is @tbgports.
+constexpr const char* PortCreditLines[]={
+    "$FONT(FONT_IMPACTBIG)$RGB(0,96,128)VITA PORT",
+    "$RGB(128,128,128)tbgports",
+    "$RGB(96,96,96)Official download:",
+    "$RGB(96,96,96)github.com/elmnt22/vita-nfshp2/releases",
+    "$RGB(96,96,96) ",
+    "$FONT(FONT_IMPACTBIG)$RGB(0,96,128)NATIVE ENGINE",
+    "$RGB(128,128,128)HDErick",
+    "$RGB(96,96,96)github.com/HDErick",
+    "$RGB(96,96,96) ",
+    "$RGB(96,96,96) "};
 class CreditsScroller final {
 public:
     CreditsScroller(MainMenuScreenServices& menus,std::uint32_t screen)
@@ -1532,7 +1551,15 @@ public:
         }
         Require(!lines_.empty(),"Credits screen has no authored line pool");
         float y=240.0f;
-        for (auto& line:lines_)y+=line.SetLanguageID(next_++,y);
+        for (auto& line:lines_)y+=NextLine(line,y);
+    }
+    // The port's credit first, then the authored range, on every pass.
+    float NextLine(CreditsLine& line,float y)
+    {
+        if (port_<std::size(PortCreditLines))return line.SetLine(PortCreditLines[port_++],0,y);
+        const float height=line.SetLanguageID(next_++,y);
+        if (next_>last_) {next_=first_;port_=0;}
+        return height;
     }
     float GetMaxY() const
     {
@@ -1542,7 +1569,7 @@ public:
     {
         for (auto& line:lines_) {
             if (line.PleaseResetMe()) {
-                const auto id=next_++;line.SetLanguageID(id,GetMaxY());if (next_>last_)next_=first_;
+                NextLine(line,GetMaxY());
             } else line.Animate(elapsed);
         }
     }
@@ -1559,6 +1586,7 @@ private:
     std::uint32_t screen_;
     std::vector<CreditsLine> lines_;
     std::int32_t first_{},last_{},next_{};
+    std::size_t port_{};
     bool paused_{};
     tCreditsSlideshow slideshow_;
 };

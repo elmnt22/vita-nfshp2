@@ -84,6 +84,13 @@ Copy `NFSHP2.vpk` from the [Releases](https://github.com/elmnt22/vita-nfshp2/rel
 page to your Vita and install it with VitaShell. It shows up as
 **NFS Hot Pursuit 2** (title ID `NFSHP2002`).
 
+That page is the only official download. From the next release on, each one lists
+SHA-256 checksums (`SHA256SUMS.txt`); if yours differ, the file has been changed. To check on Windows:
+
+```
+certutil -hashfile NFSHP2.vpk SHA256
+```
+
 ### 2. Copy the game data
 
 Copy `ZDIR.BIN` and `ZZDATA.BIN` from the disc's `NFSHP2` folder to
@@ -220,6 +227,9 @@ aren't the focus of this port. See [docs/SWITCH.md](docs/SWITCH.md) and the
 
 Licensed under the **GPL-3.0** (see [LICENSE](LICENSE)), the same as the
 upstream engine. Third-party code keeps its own license.
+
+The @tbgports logo shown at start-up is the credit of this port's author. Please
+keep it and the [credit notice](src/vita/NOTICE.txt) in copies and modified versions.
 
 Need for Speed and Need for Speed: Hot Pursuit 2 are trademarks of Electronic
 Arts. All game content belongs to its owners. This project ships none of it:

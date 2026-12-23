@@ -12,6 +12,7 @@
 #include "Flags.hpp"
 #include "bware/inc/bMath.hpp"
 #include <climits>
+#include <list>
 #include <vector>
 #include "FMenus.hpp"
 #include "bware/inc/bWare.hpp"
@@ -140,10 +141,48 @@ private:
     std::unique_ptr<FlailerMenuItem> item_;
 };
 
+// Port addition: the author's credit in a corner of the main menu, as two small
+// copies of the menu's description text. Please keep it (src/vita/NOTICE.txt).
+// The game's fonts have no @: the name is @tbgports.
+class PortCreditText final {
+public:
+    PortCreditText(FlailerUiState& ui,std::uint32_t screen)
+        :resources_(ui.resources->FindScreen(screen))
+    {
+        const auto* source=static_cast<const FlailerTextChunk*>(ui.resources->FindObject(screen,0x75980cf0u,1));
+        if(!resources_ || !source)return;
+        const char* const text[]{"Vita port by tbgports","github.com/elmnt22/vita-nfshp2/releases"};
+        for(std::size_t index=0;index<2;++index) {
+            lines_.push_back(*source);auto& line=lines_.back();
+            line.strip=nullptr;line.key=0xc0570011u+static_cast<std::uint32_t>(index);line.parentKey=0;line.name.fill(0);
+            line.clipObjectKey=0;line.visible=1;line.updateKind=10;line.languageId=0;
+            line.textCapacity=64;line.ownedText.assign(65,0);line.text=line.ownedText.data();
+            line.fontKey=hashString("FONT_STATS");line.SetString(text[index]);line.SetScaleX(Scale);line.SetScaleY(Scale);
+            line.SetColor(index?0x80606060u:0x80808080u);
+            line.SetTopLeftX(Left);line.SetTopLeftY(Top+LineStep*static_cast<float>(index));
+            line.previous=resources_->objects.previous;line.next=&resources_->objects;
+            line.previous->next=&line;resources_->objects.previous=&line;++resources_->textCount;
+        }
+    }
+    ~PortCreditText()
+    {
+        for(auto& line:lines_) {
+            line.DeleteFlailerStrip();line.previous->next=line.next;line.next->previous=line.previous;--resources_->textCount;
+        }
+    }
+    PortCreditText(const PortCreditText&)=delete;
+    PortCreditText& operator=(const PortCreditText&)=delete;
+private:
+    static constexpr float Scale=0.85f,Left=122.0f,Top=366.0f,LineStep=15.0f;
+    FlailerScreenResource* resources_{};
+    std::list<FlailerTextChunk> lines_;
+};
+
 class NewMainMenu final {
 public:
     NewMainMenu(MainMenuScreenServices& services,std::uint32_t screen)
         : services_(services),screenKey_(screen),exit_(services,screen),
+          credit_(*services.ui,screen),
           blurb_(*services.ui,screen,0x75980cf0u,0x75980cf0u,0x70a404ecu),
           highlight_(*services.ui,screen,0xab671c9au,services.ui->animationSettings.highlightColor),
           slide_(*services.ui,screen,MainMenuLeft(*services.ui,screen))
@@ -276,6 +315,7 @@ private:
     MainMenuScreenServices& services_;
     std::uint32_t screenKey_;
     NativeMainMenuExit exit_;
+    PortCreditText credit_;
     FlailerAnimatedBlurb blurb_;
     FlailerHighlightAnimation highlight_;
     FlailerSlideInAnimation slide_;

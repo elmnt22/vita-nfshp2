@@ -6,4 +6,6 @@ bool ShowSplash();
 // Holds the splash until minimumMicros after ShowSplash, then blanks and frees
 // it. Call before the renderer initialises; a no-op when nothing is shown.
 void FinishSplash(unsigned minimumMicros);
+// The author's credit notice (NOTICE.txt), also written to the log.
+const char* Notice();
 }

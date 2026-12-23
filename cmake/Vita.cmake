@@ -49,7 +49,8 @@ endif()
 enable_language(ASM)
 add_executable(NFSHP2 src/vita/main.cpp src/vita/audio.cpp src/vita/selftest.cpp src/vita/fastclock.cpp src/vita/crash.cpp src/vita/alloccensus.cpp src/vita/pgo.cpp src/vita/splash.cpp src/vita/kubridge/kubridge_stub.S)
 # Boot splash: the PNG is #embed-ded into the eboot (decoded with zlib at boot).
-set_source_files_properties(src/vita/splash.cpp PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/livearea/splash.png")
+set_source_files_properties(src/vita/splash.cpp PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/livearea/splash.png;${CMAKE_CURRENT_SOURCE_DIR}/src/vita/NOTICE.txt")
 if(HP2_VITA_GL AND HP2_VITA_GXM)
     target_sources(NFSHP2 PRIVATE src/vita/gxm/hp2gxm.cpp)
 endif()
@@ -117,6 +118,14 @@ add_custom_command(OUTPUT "${HP2_VITA_SFO}"
 set(HP2_VITA_LIVEAREA_FILES
     "${HP2_VITA_LIVEAREA}/icon0.png" "${HP2_VITA_LIVEAREA}/pic0.png" "${HP2_VITA_LIVEAREA}/bg.png"
     "${HP2_VITA_LIVEAREA}/startup.png" "${HP2_VITA_LIVEAREA}/template.xml")
+# Precomputed scenery visibility (docs/SCENERY_VISIBILITY.md): object numbers
+# only, no game data. The game draws everything when a list is missing.
+file(GLOB HP2_SCENERY_VIS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/scenery_vis/*.bin")
+set(HP2_SCENERY_VIS_ARGS)
+foreach(list IN LISTS HP2_SCENERY_VIS)
+    get_filename_component(name "${list}" NAME)
+    list(APPEND HP2_SCENERY_VIS_ARGS -a "${list}=scenery_vis/${name}")
+endforeach()
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/NFSHP2.vpk"
     COMMAND "${VITASDK}/bin/vita-pack-vpk"
         -a "${HP2_VITA_LIVEAREA}/icon0.png=sce_sys/icon0.png"
@@ -124,7 +133,10 @@ add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/NFSHP2.vpk"
         -a "${HP2_VITA_LIVEAREA}/bg.png=sce_sys/livearea/contents/bg.png"
         -a "${HP2_VITA_LIVEAREA}/startup.png=sce_sys/livearea/contents/startup.png"
         -a "${HP2_VITA_LIVEAREA}/template.xml=sce_sys/livearea/contents/template.xml"
+        -a "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/NOTICE.txt=NOTICE.txt"
+        ${HP2_SCENERY_VIS_ARGS}
         -s "${HP2_VITA_SFO}" -b "${CMAKE_BINARY_DIR}/eboot.bin" "${CMAKE_BINARY_DIR}/NFSHP2.vpk"
-    DEPENDS eboot.bin "${HP2_VITA_SFO}" ${HP2_VITA_LIVEAREA_FILES}
+    DEPENDS eboot.bin "${HP2_VITA_SFO}" ${HP2_VITA_LIVEAREA_FILES} ${HP2_SCENERY_VIS}
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/NOTICE.txt"
     VERBATIM)
 add_custom_target(NFSHP2_vpk ALL DEPENDS "${CMAKE_BINARY_DIR}/NFSHP2.vpk")
