@@ -46,6 +46,7 @@ Disclosure: Whilst I know a bit of programming and coding, I used AI to help acc
   quarter resolution to hold the frame rate. AI opponent cars use their
   simpler detail level (no driver or road shadow), and in the heaviest
   frames distant scenery switches to lower detail a little earlier.
+  Scenery that is hidden behind other scenery is skipped.
 - **Audio.** Engine, collision, cop, speech, music and ambient sounds from the
   game's own banks. The voice mixer uses the PS2 sound chip's Gaussian
   interpolation, and tunnels get the PS2's hardware reverb. A peak limiter
@@ -84,7 +85,7 @@ Copy `NFSHP2.vpk` from the [Releases](https://github.com/elmnt22/vita-nfshp2/rel
 page to your Vita and install it with VitaShell. It shows up as
 **NFS Hot Pursuit 2** (title ID `NFSHP2002`).
 
-That page is the only official download. From the next release on, each one lists
+That page is the only official download. From v0.2.0-beta on, each release lists
 SHA-256 checksums (`SHA256SUMS.txt`); if yours differ, the file has been changed. To check on Windows:
 
 ```
@@ -137,6 +138,7 @@ needs none of them.
 | `speedtrap_retail.txt` | Keep the PS2's original race-start behaviour for the parked speed-trap cop (costs a slow first second on some tracks) |
 | `reduced_opponents_off.txt` | Draw AI opponent cars at full detail (costs frame rate in busy scenes) |
 | `scenery_cut_off.txt` | Never lower scenery detail in heavy frames (costs frame rate) |
+| `scenery_vis_off.txt` | Also draw scenery that is hidden behind other scenery (costs frame rate) |
 | `audio_limiter_off.txt` | Turn the peak limiter off (loud moments clip) |
 | `audio_gain.txt` | Not empty: a number such as `0.6` sets the overall volume before the limiter (default `1.0`) |
 
