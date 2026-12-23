@@ -2817,16 +2817,23 @@ bool EcstasyVulkanDevice::Storage::BuildSmallProgram(SmallProgram& program,const
 }
 
 namespace {
-// Draws `count` a_pos vertices (vec2) of a small program as `primitive`; the
-// caller has run hp2gxm::PrepareDraw. Its bindings replace the frame's.
-void SmallDraw(const GlSmallProgram& program,const float* vertices,std::uint32_t count,
+// Small programs: hp2gxm::PrepareDraw, SmallBegin, SmallUniform/textures,
+// SmallDraw. A default uniform buffer is reserved for the programs selected at
+// that moment, so SmallBegin must come before SmallUniform. (Reserving first
+// lost the half-res composite's u_map: thick smoke never reached the screen.)
+// The bindings replace the frame's.
+void SmallBegin(const GlSmallProgram& program)
+{
+    sceGxmSetVertexProgram(gxmContext,program.vertex);
+    sceGxmSetFragmentProgram(gxmContext,program.fragment);
+}
+// Draws `count` a_pos vertices (vec2) with the selected small program.
+void SmallDraw(const float* vertices,std::uint32_t count,
     SceGxmPrimitiveType primitive,const void* linearIndices)
 {
     auto* data=hp2gxm::Transient(static_cast<std::size_t>(count)*2*sizeof(float),16);
     if(!data)return;
     std::memcpy(data,vertices,static_cast<std::size_t>(count)*2*sizeof(float));
-    sceGxmSetVertexProgram(gxmContext,program.vertex);
-    sceGxmSetFragmentProgram(gxmContext,program.fragment);
     sceGxmSetVertexStream(gxmContext,0,data);
     sceGxmDraw(gxmContext,primitive,SCE_GXM_INDEX_FORMAT_U32,linearIndices,count);
 }
@@ -2903,8 +2910,9 @@ void EcstasyVulkanDevice::Storage::IssueSunQueries(const GlFramePacket& packet)
         hp2gxm::BeginQuery(slot.query);
         const auto count=static_cast<std::uint32_t>(std::min<std::size_t>(sunQueryVertices.size()/2,60000u));
         if(count) {
+            SmallBegin(sunQueryProgram);
             SmallUniform(sunQueryProgram.vertexGxp,false,"u_z",&z,1);
-            SmallDraw(sunQueryProgram,sunQueryVertices.data(),count,SCE_GXM_PRIMITIVE_TRIANGLES,linearIndices.mapped);
+            SmallDraw(sunQueryVertices.data(),count,SCE_GXM_PRIMITIVE_TRIANGLES,linearIndices.mapped);
         }
         hp2gxm::EndQuery(slot.query);
     }
@@ -2972,10 +2980,11 @@ void EcstasyVulkanDevice::Storage::BeginHalfParticles(std::uint32_t width,std::u
             const float map[4]={1.0f/w,ecstasyHalfResDepthFlip ? -1.0f/h:1.0f/h,0.0f,ecstasyHalfResDepthFlip ? 1.0f:0.0f};
             hp2gxm::DepthTest(true);hp2gxm::DepthFunc(SCE_GXM_DEPTH_FUNC_ALWAYS);hp2gxm::DepthMask(true);
             if(hp2gxm::PrepareDraw()) {
+                SmallBegin(halfDepthCopyProgram);
                 SmallUniform(halfDepthCopyProgram.fragmentGxp,true,"u_depthmap",map,4);
                 const int unit=SmallSampler(halfDepthCopyProgram.fragmentGxp,"u_depth");
                 if(unit>=0)sceGxmSetFragmentTexture(gxmContext,static_cast<unsigned>(unit),hp2gxm::DisplayDepthTexture());
-                SmallDraw(halfDepthCopyProgram,halfQuad,4,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,linearIndices.mapped);
+                SmallDraw(halfQuad,4,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,linearIndices.mapped);
                 directEpoch=0;
             }
             hp2gxm::DepthFunc(SCE_GXM_DEPTH_FUNC_LESS_EQUAL);hp2gxm::DepthMask(false);
@@ -3028,10 +3037,11 @@ void EcstasyVulkanDevice::Storage::EndHalfParticles(std::uint32_t width,std::uin
         ++halfCompositeBounded;
     }
     if(hp2gxm::PrepareDraw()) {
+        SmallBegin(halfCompositeProgram);
         SmallUniform(halfCompositeProgram.fragmentGxp,true,"u_map",map,4);
         const int unit=SmallSampler(halfCompositeProgram.fragmentGxp,"u_tex");
         if(unit>=0)sceGxmSetFragmentTexture(gxmContext,static_cast<unsigned>(unit),&halfTargets[halfTargetCurrent].texture.gxm);
-        SmallDraw(halfCompositeProgram,quad,4,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,linearIndices.mapped);
+        SmallDraw(quad,4,SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,linearIndices.mapped);
         directEpoch=0;
     }
     hp2gxm::ScissorEnable(true);
