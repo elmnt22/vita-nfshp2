@@ -1,0 +1,646 @@
+diff --git a/indep/inc/Ecstasy.hpp b/indep/inc/Ecstasy.hpp
+index 86811bf..300a577 100644
+--- a/indep/inc/Ecstasy.hpp
++++ b/indep/inc/Ecstasy.hpp
+@@ -15,6 +15,8 @@
+ #include <string>
+ struct WeatherQuery;
+ #include "indep/inc/ParticleQuad.hpp"
++#include <set>
++#include "indep/inc/Track.hpp"
+ namespace hp2 { class ResourceRegistry; class EcstasyFrame; struct TextureInfo; }
+ typedef hp2::ResourceRegistry NativeResourceRegistry;
+ typedef hp2::EcstasyFrame NativeEcstasyFrame;
+@@ -831,7 +833,21 @@ struct EcstasyDrawProjection {
+     EcstasyProjectionPair nearSource{},frustumSource{};
+ };
+ 
++// Occlusion census (HP2_OCCLUSION_CENSUS=<every Nth frame>, PC only).
++extern std::uint32_t occlusionSceneSignature;
++struct OcclusionCensusItem {bool soft{},keep{};std::uint32_t key{};std::int32_t lod{},clip{};float position[3]{};};
++struct OcclusionCensusView {
++    std::uint32_t serial{};std::int32_t zone{};float eye[3]{},forward[3]{};int sample{-1};
++    std::vector<OcclusionCensusItem> items;
++};
++extern int occlusionCensusInterval,occlusionBakeCurrent;
++extern std::set<const void*> occlusionSoft;
++extern ::TerrainTopology* occlusionBakeTerrain;
++void OcclusionCensusPublish(OcclusionCensusView&& view);
++bool OcclusionCensusFind(std::uint32_t serial,OcclusionCensusView& view);
++
+ struct EcstasyDrawCommand {
++    std::uint32_t occlusionTag{};
+     EcstasyDrawKind kind{EcstasyDrawKind::FlailerPolygon};
+     EcstasyUiPlacement uiPlacement{EcstasyUiPlacement::OriginalCanvas};
+     // PAL113A90 suspends the effect before HUD and113D7C resumes it.
+diff --git a/indep/inc/Scenery.hpp b/indep/inc/Scenery.hpp
+index b40fb6c..31de9aa 100644
+--- a/indep/inc/Scenery.hpp
++++ b/indep/inc/Scenery.hpp
+@@ -192,6 +192,7 @@ private:
+         bool identity;
+         bool nativeExtended;
+         std::uint8_t nativeLod;
++        std::uint32_t censusKey{};bool censusSoft{},censusKeep{};
+         RenderDraw() noexcept:model{},matrix{},clip{},identity{},nativeExtended{},nativeLod{} {}
+         // In-place construction from a cached frame: no zero fill and no
+         // temporary (one matrix copy instead of memset + two memcpy calls).
+diff --git a/indep/src/scenery.cpp b/indep/src/scenery.cpp
+index 91eb895..01d13fe 100644
+--- a/indep/src/scenery.cpp
++++ b/indep/src/scenery.cpp
+@@ -536,7 +536,7 @@ SceneryResources::SceneryResources(const std::vector<std::uint8_t>& bundle,
+     }
+     native_.sections=sectionIndex_.data();native_.sectionCount=sectionIndex_.size();
+     native_.loadedSections=loadedSections_.data();native_.loadedSectionCount=loadedSections_.size();
+-    visibility_=Visibility::Load(signature_);
++    visibility_=Visibility::Load(signature_);hp2::occlusionSceneSignature=signature_;
+ }
+ 
+ SceneryResources::~SceneryResources()
+@@ -908,7 +908,8 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
+     const bool leafNearSurface=0.0f<=leafQuality.highDetailSurface;
+     // Approved visual cut (2026-11-25): projected scenery pixel size scale
+     // below retail (1 = retail): earlier LOD steps and pixel-size culling.
+-    const float pixelCut=viewId==3 ? hp2::ecstasySceneryPixelCut[1]:hp2::ecstasySceneryPixelCut[0];
++    // The baker's wide view must not cull what a normal view would draw.
++    const float pixelCut=hp2::occlusionBakeCurrent>=0 ? 2.0f:viewId==3 ? hp2::ecstasySceneryPixelCut[1]:hp2::ecstasySceneryPixelCut[0];
+     // Main view and rear-view mirror (possibly on its helper thread: read only).
+     const Visibility::Cell* visibleCell=visibility_ && (viewId==1 || viewId==3) ? visibility_->Find(camera):nullptr;
+     if(visibility_ && viewId==1 && !async) {
+@@ -1004,6 +1005,7 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
+                 const bool identity=(instance.flags&0x200u)!=0;
+                 auto& draw=output.emplace_back(&model.levels[lod],storage.staticRenderFrames[index],clip,identity,
+                     extendedSection || !originalAdmission,static_cast<std::uint8_t>(lod));
++                draw.censusKey=(static_cast<std::uint32_t>(section.number)<<16)|static_cast<std::uint32_t>(index);draw.censusKeep=(instance.flags&0x400u)!=0;draw.censusSoft=hp2::occlusionCensusInterval && ((instance.flags&0x40cu) || hp2::occlusionSoft.count(&instance) || editorMarkerModelRigidAnimation(&model.levels[0]));
+                 if(!identity) {
+                     if (model.facade[lod])hp2::sceneryNativeBillboardFacing(draw.matrix.data(),delta,instance.position);
+                     if (instance.flags&viewMask&0x100u)draw.matrix[14]+=2.0f;
+@@ -1063,6 +1065,7 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
+             }
+             draw.nativeExtended=extendedSection || !originalAdmission;
+             draw.nativeLod=static_cast<std::uint8_t>(lod);
++            draw.censusKey=(static_cast<std::uint32_t>(section.number)<<16)|static_cast<std::uint32_t>(index);draw.censusKeep=(instance.flags&0x400u)!=0;draw.censusSoft=hp2::occlusionCensusInterval && ((instance.flags&0x40cu) || hp2::occlusionSoft.count(&instance) || editorMarkerModelRigidAnimation(&model.levels[0]));
+             if(journalSample)++lods[lod];
+             output.push_back(draw);
+         };
+@@ -1509,7 +1512,17 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
+         emitCounts[2]+=1.0;
+         return true;
+     };
+-    const bool parallelCandidate=!async && cachedScenery && hp2::ecstasyParallelSceneryEmit && hp2::ecstasySceneryRuns &&
++    std::uint32_t censusSerial=0;
++    if(hp2::occlusionCensusInterval && view.id==1 && !async && draws.size()<4095) {
++        static std::uint32_t serials=0;censusSerial=(++serials)&0xfffffu;
++        hp2::OcclusionCensusView record;record.serial=censusSerial;record.zone=currentZoneNumber;
++        for(int a=0;a<3;++a) {record.eye[a]=camera.eye[a];record.forward[a]=camera.forward[a];}
++        record.sample=hp2::occlusionBakeCurrent;
++        for(const auto& draw:draws)record.items.push_back({draw.censusSoft,draw.censusKeep,draw.censusKey,draw.nativeLod,draw.clip,
++            {draw.matrix[12],draw.matrix[13],draw.matrix[14]}});
++        hp2::OcclusionCensusPublish(std::move(record));
++    }
++    const bool parallelCandidate=!censusSerial && !async && cachedScenery && hp2::ecstasyParallelSceneryEmit && hp2::ecstasySceneryRuns &&
+         draws.size()>=2*emitChunkDraws && NativeSceneEffectiveHardwareConcurrency()>1 &&
+         // Serial jobs (Vita default): chunk buffers + merge are only extra
+         // command copies; the direct serial path is the reference.
+@@ -1596,6 +1609,13 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
+         if(async && async->abort)break;
+         prefetchEmit(drawIndex+4,0);prefetchEmit(drawIndex+2,1);prefetchEmit(drawIndex+1,2);
+         auto& draw=draws[drawIndex];
++        struct CensusTagger {
++            EcstasyFrame& frame;std::size_t first;std::uint32_t tag;
++            ~CensusTagger() {
++                if(tag)for(auto at=first;at<frame.Commands().size();++at)
++                    const_cast<hp2::EcstasyDrawCommand&>(frame.Commands()[at]).occlusionTag=tag;
++            }
++        } censusTagger{frame,frame.Commands().size(),censusSerial ? (censusSerial<<12)|static_cast<std::uint32_t>(drawIndex+1):0u};
+         std::optional<SceneLightContext> localContext;
+         std::chrono::steady_clock::time_point lightMark{};
+         if(sampleEmit)lightMark=std::chrono::steady_clock::now();
+diff --git a/indep/src/smokeable.cpp b/indep/src/smokeable.cpp
+index 76b6b4e..dba0ecb 100644
+--- a/indep/src/smokeable.cpp
++++ b/indep/src/smokeable.cpp
+@@ -1,5 +1,6 @@
+ #include "indep/inc/Smokeable.hpp"
+ #include "indep/inc/WorldObject.hpp"
++#include "indep/inc/Ecstasy.hpp"
+ #include "indep/inc/Scenery.hpp"
+ #include "indep/inc/Car.hpp"
+ #include "indep/inc/eMath.hpp"
+@@ -1254,6 +1255,8 @@ SmokeableScene::SmokeableScene(CollisionSystem& collision,CollisionObjectData& d
+         placement.scenery=scenery?sceneryFindInstanceByIndex(scenery,
+             placement.scenerySection,placement.sceneryInstance):nullptr;
+         Require(!scenery || placement.scenery,"Smokeable spawner lost its actual scenery instance");
++        if(placement.scenery)hp2::occlusionSoft.insert(placement.scenery);
++        if(placement.topology)hp2::occlusionBakeTerrain=placement.topology;
+         if(placement.scenery) {
+             // The real scene owns the post-reverse, rebuilt orientation.
+             // Promotion and snapshot recreation consume the same generation
+diff --git a/src/ecstasy/ecstasy_gather.inc b/src/ecstasy/ecstasy_gather.inc
+index 51c5935..37ac3fc 100644
+--- a/src/ecstasy/ecstasy_gather.inc
++++ b/src/ecstasy/ecstasy_gather.inc
+@@ -253,7 +253,11 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
+         }
+         return raster;
+     };
+-    const auto appendBatch=[&](const VkDrawBatch& batch) {
++    std::uint32_t censusTag=0;
++    const auto appendBatch=[&](const VkDrawBatch& sourceBatch) {
++        VkDrawBatch taggedBatch;
++        if(occlusionCensusInterval) {taggedBatch=sourceBatch;taggedBatch.occlusionTag=censusTag;}
++        const VkDrawBatch& batch=occlusionCensusInterval ? taggedBatch:sourceBatch;
+         if(!batches.empty() && batch.Continues(batches.back())) {
+             batches.back().count+=batch.count;
+             batches.back().nativeSpanCount+=batch.nativeSpanCount;
+@@ -513,7 +517,7 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
+         }
+         ++statistics.sceneryPacketHits;
+         if(batch.count) {
+-            if(ecstasySceneryFastMerge && sceneryTemplateBatches && sceneryTemplateBatches==batches.size()) {
++            if(!occlusionCensusInterval && ecstasySceneryFastMerge && sceneryTemplateBatches && sceneryTemplateBatches==batches.size()) {
+                 auto& previous=batches.back();
+                 if(previous.first+previous.count==batch.first && previous.nativeSpanFirst+previous.nativeSpanCount==batch.nativeSpanFirst) {
+ #if !defined(__vita__) && !defined(__SWITCH__)
+@@ -916,6 +920,7 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
+ #endif
+     for (std::size_t commandAt=0;commandAt<sourceCommands.size();) {
+         const EcstasyDrawCommand* current=&sourceCommands[commandAt];
++        censusTag=current->occlusionTag;
+ #if defined(__GNUC__)
+         // Vita main RAM is latency bound (~176 MB/s streaming without
+         // prefetch): request the command and instance a few draws ahead.
+diff --git a/src/ecstasy/ecstasye.cpp b/src/ecstasy/ecstasye.cpp
+index ba906cc..3667de7 100644
+--- a/src/ecstasy/ecstasye.cpp
++++ b/src/ecstasy/ecstasye.cpp
+@@ -3797,6 +3797,169 @@ int ecstasySceneryRuns=[] {
+ }();
+ int ecstasySceneryStripCull=1;
+ // Parallel cached-scenery emit (exact; PC HP2_PARALLEL_EMIT=0 / Vita emit_serial.txt off).
++int occlusionCensusInterval=[] {
++    const char* value=std::getenv("HP2_OCCLUSION_CENSUS");const int interval=value ? std::max(0,std::atoi(value)):0;
++    if(interval)nativeSceneQualityStorage=vitaSceneQuality; // the Vita's LOD selection
++    return interval;
++}();
++static std::mutex occlusionCensusMutex;
++static std::map<std::uint32_t,OcclusionCensusView> occlusionCensusViews;
++void OcclusionCensusPublish(OcclusionCensusView&& view)
++{
++    std::lock_guard<std::mutex> lock(occlusionCensusMutex);
++    const auto serial=view.serial;occlusionCensusViews[serial]=std::move(view);
++    while(occlusionCensusViews.size()>64)occlusionCensusViews.erase(occlusionCensusViews.begin());
++}
++bool OcclusionCensusFind(std::uint32_t serial,OcclusionCensusView& view)
++{
++    std::lock_guard<std::mutex> lock(occlusionCensusMutex);
++    const auto found=occlusionCensusViews.find(serial);
++    if(found==occlusionCensusViews.end())return false;
++    view=found->second;return true;
++}
++// Scenery visibility baker (HP2_SCENERY_BAKE=<file>, PC, needs HP2_OCCLUSION_CENSUS=1).
++// Flood-fills the ground reachable from the player's start and looks from every
++// point in four directions; the device reports which scenery each look can see.
++std::set<const void*> occlusionSoft;                 // smashables and shaken plants never count as cover
++TerrainTopology* occlusionBakeTerrain{};
++int occlusionBakeCurrent=-1;
++std::uint32_t occlusionSceneSignature{};
++const CarRecoveryPointRegistry* occlusionBakeRoad{};
++static void OcclusionPose(CarCinematicViewFrame& camera,const float eye[3],const float f[3],std::uint16_t fov)
++{
++    auto* m=camera.matrix;
++    const float det=m[0]*(m[5]*m[10]-m[9]*m[6])-m[4]*(m[1]*m[10]-m[9]*m[2])+m[8]*(m[1]*m[6]-m[5]*m[2]);
++    const float up=m[9]<0 ? -1.0f:1.0f,side=(det<0 ? -1.0f:1.0f)*up,flat=std::hypot(f[0],f[1]);
++    const float r0[3]={-f[1]/flat,f[0]/flat,0},r[3]={side*r0[0],side*r0[1],0};
++    const float u[3]={up*(f[1]*r0[2]-f[2]*r0[1]),up*(f[2]*r0[0]-f[0]*r0[2]),up*(f[0]*r0[1]-f[1]*r0[0])};
++    for(int a=0;a<3;++a) {m[a*4]=r[a];m[a*4+1]=u[a];m[a*4+2]=f[a];m[a*4+3]=0;}
++    const auto dot=[&](const float* v) {return -(eye[0]*v[0]+eye[1]*v[1]+eye[2]*v[2]);};
++    m[12]=dot(r);m[13]=dot(u);m[14]=dot(f);m[15]=1;
++    for(int a=0;a<3;++a) {camera.eye[a]=eye[a];camera.forward[a]=f[a];camera.target[a]=eye[a]+f[a]*20.0f;}
++    camera.fieldOfView=fov;
++}
++// HP2_TESTCAM=1: census views from the player's own camera kinds (chase,
++// close chase, bumper; every fifth look backward) on every moving car in turn.
++static bool OcclusionTestCamera(CarCinematicViewFrame& camera,const World& world)
++{
++    static std::map<const Car*,std::array<float,5>> last;static std::uint32_t turn=0;++turn;
++    std::vector<const Car*> moving;
++    for(int i=0;i<world.totalCars && i<WORLD_MAX_CARS;++i)if(const Car* car=world.carTable[i]) {
++        auto& l=last[car];const float dx=car->position[0]-l[0],dy=car->position[1]-l[1],d=std::hypot(dx,dy);
++        if(d>10.0f) {l={car->position[0],car->position[1],car->position[2],0,0};continue;}
++        if(d>0.15f)l={car->position[0],car->position[1],car->position[2],dx/d,dy/d};
++        if(l[3]!=0 || l[4]!=0)moving.push_back(car);
++    }
++    if(moving.empty())return false;
++    const auto* car=moving[turn%moving.size()];const auto& l=last[car];const unsigned pick=turn/static_cast<unsigned>(moving.size());
++    const unsigned kind=pick%3;const float sign=pick%5==4 ? -1.0f:1.0f;
++    static const float back[3]={6.0f,4.3f,-1.0f},high[3]={2.4f,1.6f,0.5f},pitch[3]={-0.12f,-0.08f,0.0f};
++    const float n=std::sqrt(1+pitch[kind]*pitch[kind]),f[3]={sign*l[3]/n,sign*l[4]/n,pitch[kind]/n};
++    const float eye[3]={car->position[0]-sign*l[3]*back[kind],car->position[1]-sign*l[4]*back[kind],car->position[2]+high[kind]};
++    OcclusionPose(camera,eye,f,kind==2 ? 16384:13020);return true;
++}
++struct OcclusionBake {
++    struct Point {float x,y,z;};
++    std::vector<Point> points;std::deque<int> todo;std::map<int,std::uint32_t> inflight;
++    std::uint32_t frame{};std::FILE* file{};std::mutex mutex;std::size_t done{},retries{};
++    static constexpr float Step=8.0f;static constexpr int Looks=12; // 3 heights x 4 directions
++    static bool On() {static const bool on=std::getenv("HP2_SCENERY_BAKE")!=nullptr;return on;}
++    void Start(const float eye[4])
++    {
++        file=std::fopen(std::getenv("HP2_SCENERY_BAKE"),"wb");Require(file!=nullptr,"Bake file cannot be created");
++        const char* text=std::getenv("HP2_BAKE_LIMIT");const std::size_t limit=text ? std::strtoul(text,nullptr,10):30000;
++        TerrainSurface surface;terrainSurfaceInitialize(&surface,occlusionBakeTerrain);
++        std::map<std::pair<int,int>,std::vector<float>> seen;
++        const auto ground=[&](float x,float y,float z,float& out) {
++            const float query[4]={x,y,z,0};bool found=false;surface.lastGround=nullptr;
++            out=terrainSurfaceElevation(&surface,query,nullptr,nullptr,&found);return found;
++        };
++        const int sx=static_cast<int>(std::lround(eye[0]/Step)),sy=static_cast<int>(std::lround(eye[1]/Step));
++        std::vector<Point> edges; // cameras overhang open edges by a few units
++        float z=0;std::size_t walls=0,steep=0,bare=0;
++        for(int r=0;r<9 && points.empty();++r) {
++            const int x=sx+r%3-1,y=sy+r/3-1;
++            if(ground(x*Step,y*Step,eye[2],z) && std::fabs(z-eye[2])<12.0f) {points.push_back({x*Step,y*Step,z});seen[{x,y}].push_back(z);}
++        }
++        // The authored road itself: every recovery pose starts its own fill.
++        std::size_t seeds=0;
++        if(occlusionBakeRoad)for(std::size_t g=0;g<occlusionBakeRoad->groupCount;++g)for(int p=0;p<occlusionBakeRoad->groups[g].poseCount;++p) {
++            const auto* at=occlusionBakeRoad->groups[g].poses[p].position;
++            const int x=static_cast<int>(std::lround(at[0]/Step)),y=static_cast<int>(std::lround(at[1]/Step));
++            auto& levels=seen[{x,y}];if(!ground(x*Step,y*Step,at[2]+2.0f,z) || std::fabs(z-at[2])>5.0f)continue;
++            bool known=false;for(float level:levels)known=known || std::fabs(level-z)<4.0f;
++            if(!known) {levels.push_back(z);points.push_back({x*Step,y*Step,z});++seeds;}
++        }
++        std::fprintf(stderr,"BAKE road seeds %zu\n",seeds);
++        if(const char* probe=std::getenv("HP2_BAKE_PROBE"))if(std::FILE* list=std::fopen(probe,"r")) {
++            float q[3];
++            while(std::fscanf(list,"%f %f %f",&q[0],&q[1],&q[2])==3) {
++                const bool below=ground(q[0],q[1],q[2],z);float nearest=1e9f;
++                if(occlusionBakeRoad)for(std::size_t g=0;g<occlusionBakeRoad->groupCount;++g)for(int k=0;k<occlusionBakeRoad->groups[g].poseCount;++k) {
++                    const auto* at=occlusionBakeRoad->groups[g].poses[k].position;nearest=std::min(nearest,std::hypot(at[0]-q[0],at[1]-q[1]));}
++                std::fprintf(stderr,"BAKE probe %.1f %.1f %.1f ground=%d z=%.1f road=%.1f polys=%zu ground=%zu\n",q[0],q[1],q[2],below,z,nearest,surface.polygonCount,surface.groundCount);
++            }
++            std::fclose(list);
++        }
++        for(std::size_t at=0;at<points.size() && points.size()<limit;++at) {
++            const auto p=points[at];
++            for(int d=0;d<4;++d) {
++                const float x=p.x+(d==0 ? Step:d==1 ? -Step:0),y=p.y+(d==2 ? Step:d==3 ? -Step:0);
++                auto& levels=seen[{static_cast<int>(std::lround(x/Step)),static_cast<int>(std::lround(y/Step))}];
++                if(!ground(x,y,p.z+2.0f,z)) {++bare;if(!ground(x,y,p.z+30.0f,z) || z<p.z-5.0f)edges.push_back({p.x+(x-p.x)*.5f,p.y+(y-p.y)*.5f,p.z});continue;}
++                if(std::fabs(z-p.z)>5.0f) {++steep;if(z<p.z)edges.push_back({p.x+(x-p.x)*.5f,p.y+(y-p.y)*.5f,p.z});continue;}
++                bool known=false;for(float level:levels)known=known || std::fabs(level-z)<4.0f;
++                if(known)continue;
++                const float middle[2]={(x+p.x)*.5f,(y+p.y)*.5f},a[4]={p.x,p.y,p.z+.8f,0},b[4]={x,y,z+.8f,0};
++                surface.lastGround=nullptr;terrainSurfaceUpdate(&surface,middle,Step,nullptr);
++                if(terrainSurfaceIntersectsSegment(&surface,a,b,0.0f)) {++walls;continue;}
++                levels.push_back(z);points.push_back({x,y,z});
++            }
++        }
++        points.insert(points.end(),edges.begin(),edges.end());
++        std::fprintf(stderr,"BAKE edge points %zu\n",edges.size());
++        terrainSurfaceDispose(&surface);
++        for(int i=0;i<static_cast<int>(points.size())*Looks;++i)todo.push_back(i);
++        const std::uint32_t head[3]={0x32424956u,occlusionSceneSignature,static_cast<std::uint32_t>(points.size())};
++        std::fwrite(head,4,3,file);std::fwrite(points.data(),sizeof(Point),points.size(),file);
++        std::fprintf(stderr,"BAKE points %zu walls %zu steep %zu bare %zu\n",points.size(),walls,steep,bare);std::fflush(stderr);
++    }
++    bool Aim(CarCinematicViewFrame& camera)
++    {
++        std::lock_guard<std::mutex> lock(mutex);occlusionBakeCurrent=-1;
++        if(!occlusionBakeTerrain)return false;
++        if(!file) {static int settle=0;if(++settle<200)return false;Start(camera.eye);}
++        ++frame;
++        if(todo.empty()) {
++            for(auto it=inflight.begin();it!=inflight.end();)
++                if(frame-it->second>90) {todo.push_back(it->first);it=inflight.erase(it);++retries;} else ++it;
++            if(todo.empty() && inflight.empty()) {
++                std::fclose(file);std::fprintf(stderr,"BAKE done looks %zu retries %zu\n",done,retries);std::fflush(stderr);std::_Exit(0);
++            }
++            if(todo.empty())return false;
++        }
++        const int sample=todo.front();todo.pop_front();inflight[sample]=frame;occlusionBakeCurrent=sample;
++        const auto& p=points[static_cast<std::size_t>(sample/Looks)];
++        static const float heights[3]={1.0f,2.8f,5.5f};
++        const float eye[3]={p.x,p.y,p.z+heights[sample%Looks/4]};
++        static const int cosine[4]={1,0,-1,0},sine[4]={0,1,0,-1};
++        const float f[3]={static_cast<float>(cosine[sample&3]),static_cast<float>(sine[sample&3]),0};
++        OcclusionPose(camera,eye,f,19200); // 91 degrees in a square window
++        return true;
++    }
++    void Result(const OcclusionCensusView& view,const std::vector<std::uint32_t>& visible,bool complete)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        const auto found=inflight.find(view.sample);if(found==inflight.end())return;
++        inflight.erase(found);
++        if(!complete) {todo.push_back(view.sample);++retries;return;}
++        std::vector<std::uint32_t> out{static_cast<std::uint32_t>(view.sample),0u};
++        for(std::size_t at=0;at<view.items.size();++at)if(visible[at]) {
++            out.push_back(view.items[at].key);out.push_back(view.items[at].keep ? std::max(visible[at],2u)-1:visible[at]-1);}
++        out[1]=static_cast<std::uint32_t>(out.size()/2-1);std::fwrite(out.data(),4,out.size(),file);
++        if(++done%2000==0) {std::fprintf(stderr,"BAKE %zu / %zu\n",done,points.size()*Looks);std::fflush(stderr);}
++    }
++} occlusionBake;
+ int ecstasyParallelSceneryEmit=[] {
+ #if !defined(__vita__)
+     if(const char* value=std::getenv("HP2_PARALLEL_EMIT"))return std::atoi(value)!=0 ? 1:0;
+@@ -5131,6 +5294,22 @@ void EcstasyDisplayFrame(const EcstasySceneBindings& scene,EcstasyFrame& frame)
+     auto* resources=scene.ui.resources->Models().resourceRegistry;
+     Require(resources,"Display frame has no canonical resource owner");
+     auto* simulation=scene.track ? scene.track->Simulation():nullptr;
++    struct BakeCamera {
++        CarCinematicViewFrame* target{};CarCinematicViewFrame saved;
++        ~BakeCamera() {if(target)*target=saved;}
++    } bakeCamera;
++    occlusionBakeCurrent=-1;
++    if(OcclusionBake::On() && scene.emitRaceGeometry && scene.flow && scene.flow->inGameFlag && scene.track &&
++        scene.track->trackFile && scene.track->trackFile->Loaded() && views.screens[1].view) {
++        auto& current=views.screens[1].view->current;const auto saved=current;
++        if(const auto* road=scene.track->trackFile->Resources().recovery)occlusionBakeRoad=&road->Native();
++        if(occlusionBake.Aim(current)) {bakeCamera.saved=saved;bakeCamera.target=&current;}
++    }
++    static const bool testCamera=std::getenv("HP2_TESTCAM")!=nullptr;
++    if(testCamera && scene.emitRaceGeometry && scene.flow && scene.flow->inGameFlag && simulation && simulation->world && views.screens[1].view) {
++        auto& current=views.screens[1].view->current;const auto saved=current;
++        if(OcclusionTestCamera(current,*simulation->world)) {bakeCamera.saved=saved;bakeCamera.target=&current;}
++    }
+     const auto applicationState=scene.applicationState ? *scene.applicationState:0;
+     if(scene.advancePresentation && scene.environmentMap && scene.environmentMap->enabled)
+         UpdateEnvironmentMapCameras(*scene.environmentMap,views,simulation ? simulation->world:nullptr,
+@@ -5402,8 +5581,11 @@ void EcstasyDisplayFrame(const EcstasySceneBindings& scene,EcstasyFrame& frame)
+         if(scenery && (scene.emitRaceGeometry || view.id==1)) {
+ #endif
+             Require(scene.parameters,"Scenery source filter has no live RaceParameters");
++            // The baker draws both directions' barriers (never as cover).
++            if(occlusionBakeCurrent<0) {
+             if(scene.parameters->reverse==0)mask|=8u;
+             if(scene.parameters->reverse==1)mask|=4u;
++            }
+             const auto sceneryStarted=std::chrono::steady_clock::now();
+             bool merged=false;
+             if(mergeMirror) {
+@@ -9602,6 +9784,7 @@ struct VkNativeTransformKeyHash {
+ };
+ 
+ struct VkDrawBatch {
++    std::uint32_t occlusionTag{};
+     std::uint32_t first{},count{};
+     bool indexed{};
+     bool cachedOpaqueScenery{};
+@@ -9644,7 +9827,7 @@ struct VkDrawBatch {
+     std::array<float,4> nativeClipMapping{{1.0f,1.0f,0.0f,0.0f}};
+     bool SameDrawState(const VkDrawBatch& previous) const noexcept
+     {
+-        return residentGeometry==previous.residentGeometry && residentIndices==previous.residentIndices &&
++        return occlusionTag==previous.occlusionTag && residentGeometry==previous.residentGeometry && residentIndices==previous.residentIndices &&
+             nativeGpuPosition==previous.nativeGpuPosition && nativeIndirectTransform==previous.nativeIndirectTransform &&
+             indexed==previous.indexed && texture==previous.texture &&
+             target==previous.target && sampledTarget==previous.sampledTarget &&
+@@ -9800,6 +9983,81 @@ struct EcstasyVulkanDevice::Storage {
+     VkQueue queue{};
+     std::uint32_t queueFamily{},timestampValidBits{};
+     VkQueryPool timestampQueries{};
++    // Occlusion census: per tagged packet group, query 2i = alone, 2i+1 = against
++    // the finished scenery depth.
++    static constexpr std::uint32_t OcclusionQueryCapacity=16384;
++    struct OcclusionGroup {std::size_t first,last;std::uint32_t tag,batches,indices;};
++    VkQueryPool occlusionQueries{};
++    std::vector<OcclusionGroup> occlusionGroups;
++    bool occlusionPending{};std::uint32_t occlusionFrames{},occlusionPendingPipelines{};
++    std::FILE* occlusionFile{};
++    std::set<std::uint32_t> occlusionHidden;bool occlusionSkip{},occlusionOnly{},occlusionCompared{};
++    std::array<VkNativeBuffer,2> occlusionImages{};
++    std::array<std::size_t,4> occlusionVerify{};
++    void PublishOcclusionCensus()
++    {
++        if(!occlusionPending)return;
++        occlusionPending=false;
++        if(occlusionCompared) {
++            // Same frame with and without the objects judged hidden.
++            const auto* a=static_cast<const std::uint8_t*>(occlusionImages[0].mapped);
++            const auto* c=static_cast<const std::uint8_t*>(occlusionImages[1].mapped);
++            const std::size_t pixels=std::size_t(options.width)*options.height;std::size_t differ=0,large=0;int most=0;
++            for(std::size_t at=0;at<pixels;++at) {
++                int d=0;for(int lane=0;lane<3;++lane)d=std::max(d,std::abs(int(a[at*4+lane])-int(c[at*4+lane])));
++                if(d) {++differ;if(d>8)++large;most=std::max(most,d);}
++            }
++            std::size_t lit=0;for(std::size_t at=0;at<pixels;++at)if(a[at*4]|a[at*4+1]|a[at*4+2])++lit;
++            occlusionVerify={differ,large,static_cast<std::size_t>(most),lit};
++            static unsigned dumps=0;
++            if(const char* dump=std::getenv("HP2_OCCLUSION_DUMP"))if(++dumps%40==0 || (large>200 && dumps%7==0))for(int side=0;side<2;++side) {
++                const auto name=std::string(dump)+"_"+std::to_string(dumps)+(side ? "_skip":"_full")+".ppm";
++                if(auto* file=std::fopen(name.c_str(),"wb")) {
++                    std::fprintf(file,"P6 %u %u 255\n",options.width,options.height);const auto* s=side ? c:a;
++                    std::vector<std::uint8_t> rgb(pixels*3);
++                    for(std::size_t at=0;at<pixels;++at)for(int lane=0;lane<3;++lane)rgb[at*3+lane]=s[at*4+lane];
++                    std::fwrite(rgb.data(),1,rgb.size(),file);std::fclose(file);
++                }
++            }
++        }
++        const auto count=static_cast<std::uint32_t>(occlusionGroups.size()*2);
++        std::vector<std::uint64_t> passed(count);
++        vkRequired(vkGetQueryPoolResults(device,occlusionQueries,0,count,count*sizeof(passed[0]),passed.data(),
++            sizeof(passed[0]),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"vkGetQueryPoolResults(occlusion census)");
++        OcclusionCensusView view;
++        if(!OcclusionCensusFind(occlusionGroups.front().tag>>12,view))return;
++        struct Total {std::uint64_t alone{},scene{};std::uint32_t batches{},indices{};};
++        std::vector<Total> totals(view.items.size());
++        for(std::size_t at=0;at<occlusionGroups.size();++at) {
++            const auto& group=occlusionGroups[at];
++            Require((group.tag>>12)==view.serial && (group.tag&4095u)<=totals.size(),"Occlusion census mixed two views");
++            auto& total=totals[(group.tag&4095u)-1];
++            total.alone+=passed[at*2];total.scene+=passed[at*2+1];
++            total.batches+=group.batches;total.indices+=group.indices;
++        }
++        if(OcclusionBake::On()) {
++            if(view.sample<0)return;
++            std::vector<std::uint32_t> visible(totals.size());
++            for(std::size_t at=0;at<totals.size();++at)visible[at]=totals[at].batches ? 1u+static_cast<std::uint32_t>(totals[at].scene):0u; // 0 = not drawn, else pixels + 1
++            occlusionBake.Result(view,visible,occlusionPendingPipelines==0);return;
++        }
++        if(!occlusionFile) {
++            const char* path=std::getenv("HP2_OCCLUSION_FILE");
++            occlusionFile=std::fopen(path ? path:"occlusion_census.txt","w");
++            Require(occlusionFile!=nullptr,"Occlusion census file cannot be created");
++        }
++        std::fprintf(occlusionFile,"F %u %d %.3f %.3f %.3f %.4f %.4f %.4f %u %u\n",view.serial,view.zone,
++            view.eye[0],view.eye[1],view.eye[2],view.forward[0],view.forward[1],view.forward[2],
++            static_cast<unsigned>(view.items.size()),occlusionPendingPipelines);
++        for(std::size_t at=0;at<totals.size();++at) {
++            const auto& item=view.items[at];const auto& t=totals[at];
++            std::fprintf(occlusionFile,"D %u %u %d %d %u %u %llu %llu %.1f %.1f %.1f\n",item.key>>16,item.key&65535u,item.lod,item.clip,
++                t.batches,t.indices,(unsigned long long)t.alone,(unsigned long long)t.scene,item.position[0],item.position[1],item.position[2]);
++        }
++        if(occlusionCompared)std::fprintf(occlusionFile,"V %zu %zu %zu %zu\n",occlusionVerify[0],occlusionVerify[1],occlusionVerify[2],occlusionVerify[3]);
++        occlusionCompared=false;
++        std::fflush(occlusionFile);
++    }
+     // One setup boundary and one completion boundary for each target slot,
+     // in addition to the two full-frame timestamp queries.
+     static constexpr std::uint32_t TimestampQueryCapacity=18;
+@@ -10421,6 +10679,8 @@ struct EcstasyVulkanDevice::Storage {
+                 vkDestroyPipelineCache(device,pipelineCache,nullptr);
+             }
+             if(timestampQueries)vkDestroyQueryPool(device,timestampQueries,nullptr);
++            if(occlusionQueries)vkDestroyQueryPool(device,occlusionQueries,nullptr);
++            for(auto& image:occlusionImages)Destroy(image);
+             if(vertexShader)vkDestroyShaderModule(device,vertexShader,nullptr);
+             if(fragmentShader)vkDestroyShaderModule(device,fragmentShader,nullptr);
+             if(pipelineLayout)vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
+@@ -10656,6 +10916,10 @@ void EcstasyVulkanDevice::Storage::Initialize()
+     if(nativeMultiDraw) {
+         enabled.multiDrawIndirect=VK_TRUE;enabled.drawIndirectFirstInstance=VK_TRUE;
+     }
++    if(occlusionCensusInterval) {
++        Require(supported.occlusionQueryPrecise,"Occlusion census needs precise queries");
++        enabled.occlusionQueryPrecise=VK_TRUE;
++    }
+     deviceCreate.pEnabledFeatures=&enabled;
+     deviceCreate.enabledExtensionCount=static_cast<std::uint32_t>(deviceExtensions.size());
+     deviceCreate.ppEnabledExtensionNames=deviceExtensions.data();
+@@ -11901,6 +12165,7 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
+              "vkWaitForFences(previous native submission)");
+         statistics.fenceWaitMilliseconds=milliseconds(Clock::now()-waitBegin);
+         PublishGpuTime();
++        PublishOcclusionCensus();
+         nativeSubmissionPending=false;
+         ++completedFrameSerial;
+         completedSubmission=true;
+@@ -12155,6 +12420,17 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
+             0,0,nullptr,count,barriers,0,nullptr);
+     }
+     submissionCheckpoint(EcstasySubmitPhase::Upload);
++    bool occlusionFrame=false;
++    if(occlusionCensusInterval && !reuseRecording &&
++        std::any_of(batches.begin(),batches.end(),[](const VkDrawBatch& batch){return batch.occlusionTag!=0;}) &&
++        ++occlusionFrames%static_cast<std::uint32_t>(occlusionCensusInterval)==0) {
++        if(!occlusionQueries) {
++            VkQueryPoolCreateInfo queries{};queries.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
++            queries.queryType=VK_QUERY_TYPE_OCCLUSION;queries.queryCount=OcclusionQueryCapacity;
++            vkRequired(vkCreateQueryPool(device,&queries,nullptr,&occlusionQueries),"vkCreateQueryPool(occlusion census)");
++        }
++        vkCmdResetQueryPool(commands,occlusionQueries,0,OcclusionQueryCapacity);occlusionFrame=true;
++    }
+     for(auto& list:targetDraws)list.clear();
+     for(auto& list:targetDependencies)list.clear();
+     for(auto& batch:batches) {
+@@ -12339,6 +12615,7 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
+                 const auto pipeline=preparedPipelines[packetIndex];
+                 if(!pipeline)continue;
+                 const auto& batch=*packets[packetIndex];
++                if(occlusionSkip && batch.occlusionTag && occlusionHidden.count(batch.occlusionTag))continue;
+                 const auto vertexBuffer=batch.residentGeometry ? residentVertices.buffer:vertices.buffer;
+                 Require(vertexBuffer!=VK_NULL_HANDLE,"Vulkan draw lost its selected vertex storage");
+                 if(vertexBuffer!=activeVertexBuffer) {
+@@ -12422,7 +12699,7 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
+         // The whole subpass uses one content mode, as required by Vulkan1.1.
+         // Small runs stay inline; substantial targets use ordered secondary
+         // buffers, including their short effect-adjacent runs.
+-        const bool secondary=reuseRecording ? recordedPass.secondary:
++        const bool secondary=occlusionFrame && !id ? false:reuseRecording ? recordedPass.secondary:
+             options.parallelCommandRecording && statistics.availableCpuThreads>1 && packets.size()>=128;
+         if(!reuseRecording)recordedPass.secondary=secondary;
+         std::size_t segmentIndex{};
+@@ -12433,6 +12710,55 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
+         pass.framebuffer=sceneFramebuffer;
+         pass.renderArea={{0,0},{width,height}};pass.clearValueCount=2;pass.pClearValues=clear;
+         vkCmdBeginRenderPass(commands,&pass,contents);
++        if(occlusionOnly && !id) {
++            // Census draws precede the real scene inside the same pass; both
++            // attachments are cleared again afterwards, so the image is unchanged.
++            VkClearAttachment wipe[2]{};
++            wipe[0].aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;wipe[0].clearValue=clear[1];
++            wipe[1].aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;wipe[1].clearValue=clear[0];
++            const VkClearRect whole{{{0,0},{width,height}},0,1};
++            occlusionGroups.clear();occlusionPendingPipelines=0;
++            for(std::size_t at=0;at<packets.size();) {
++                const auto tag=packets[at]->occlusionTag;auto end=at+1;
++                while(end<packets.size() && packets[end]->occlusionTag==tag)++end;
++                if(tag) {
++                    OcclusionGroup group{at,end,tag,0,0};
++                    for(auto p=at;p<end;++p) {
++                        ++group.batches;group.indices+=packets[p]->count;
++                        if(!preparedPipelines[p])++occlusionPendingPipelines;
++                    }
++                    occlusionGroups.push_back(group);
++                }
++                at=end;
++            }
++            Require(occlusionGroups.size()*2<=OcclusionQueryCapacity,"Occlusion census exceeds its query pool");
++            const auto query=[&](std::uint32_t index,const OcclusionGroup& group) {
++                vkCmdBeginQuery(commands,occlusionQueries,index,VK_QUERY_CONTROL_PRECISE_BIT);
++                (void)recordRange(commands,group.first,group.last);
++                vkCmdEndQuery(commands,occlusionQueries,index);
++            };
++            for(std::size_t at=0;at<occlusionGroups.size();++at) {
++                static const bool lite=std::getenv("HP2_OCCLUSION_LITE")!=nullptr;
++                if(lite) { // counted as on screen; only the scene query matters
++                    vkCmdBeginQuery(commands,occlusionQueries,static_cast<std::uint32_t>(at*2),VK_QUERY_CONTROL_PRECISE_BIT);
++                    vkCmdEndQuery(commands,occlusionQueries,static_cast<std::uint32_t>(at*2));continue;
++                }
++                vkCmdClearAttachments(commands,1,wipe,1,&whole);
++                query(static_cast<std::uint32_t>(at*2),occlusionGroups[at]);
++            }
++            vkCmdClearAttachments(commands,1,wipe,1,&whole);
++            OcclusionCensusView soft;const bool softKnown=OcclusionBake::On() && !occlusionGroups.empty() && OcclusionCensusFind(occlusionGroups.front().tag>>12,soft);
++            for(const auto& group:occlusionGroups) {
++                const auto item=(group.tag&4095u)-1;
++                if(softKnown && item<soft.items.size() && soft.items[item].soft)continue;
++                (void)recordRange(commands,group.first,group.last);
++            }
++            for(std::size_t at=0;at<occlusionGroups.size();++at)
++                query(static_cast<std::uint32_t>(at*2+1),occlusionGroups[at]);
++            vkCmdClearAttachments(commands,2,wipe,1,&whole);
++            occlusionPending=!occlusionGroups.empty();
++            vkCmdEndRenderPass(commands);return;
++        }
+         bool copiedFogDepth=false,samplingDepth=false,passActive=true;
+         std::uint32_t feedbackGroup{};
+         const auto endPass=[&] {
+@@ -12579,7 +12905,44 @@ bool EcstasyVulkanDevice::Storage::Render(EcstasyFrame* frame)
+         Require(visited[index]!=1,"Original render-target graph has a current-frame sampling cycle");
+         visited[index]=1;
+         for(const auto dependency:targetDependencies[index])self(self,dependency);
+-        recordPass(id);visited[index]=2;
++        if(occlusionFrame && !id) {
++            // Census in its own submission, then the real scene twice.
++            occlusionOnly=true;recordPass(0);occlusionOnly=false;
++            vkRequired(vkEndCommandBuffer(commands),"vkEndCommandBuffer(census)");
++            VkSubmitInfo early{};early.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;early.commandBufferCount=1;early.pCommandBuffers=&commands;
++            vkRequired(vkQueueSubmit(queue,1,&early,VK_NULL_HANDLE),"vkQueueSubmit(census)");
++            vkRequired(vkQueueWaitIdle(queue),"vkQueueWaitIdle(census)");
++            occlusionHidden.clear();
++            if(!occlusionGroups.empty()) {
++                std::vector<std::uint64_t> passed(occlusionGroups.size()*2);
++                vkRequired(vkGetQueryPoolResults(device,occlusionQueries,0,static_cast<std::uint32_t>(passed.size()),
++                    passed.size()*8,passed.data(),8,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT),"census readback");
++                for(const auto& group:occlusionGroups)occlusionHidden.insert(group.tag);
++                for(std::size_t at=0;at<occlusionGroups.size();++at)if(passed[at*2+1])occlusionHidden.erase(occlusionGroups[at].tag);
++                if(std::getenv("HP2_OCCLUSION_CONTROL"))for(std::size_t at=0;at<occlusionGroups.size();++at) // must be detected
++                    if(passed[at*2+1]>200 && passed[at*2+1]<4000) {occlusionHidden.insert(occlusionGroups[at].tag);break;}
++            }
++            vkRequired(vkResetCommandBuffer(commands,0),"vkResetCommandBuffer(census)");
++            vkRequired(vkBeginCommandBuffer(commands,&begin),"vkBeginCommandBuffer(census)");
++            vkCmdBindDescriptorSets(commands,VK_PIPELINE_BIND_POINT_GRAPHICS,pipelineLayout,1,1,&frameDescriptor,0,nullptr);
++            const VkDeviceSize bytes=VkDeviceSize(options.width)*options.height*4;
++            static const bool compare=std::getenv("HP2_OCCLUSION_NOVERIFY")==nullptr;
++            if(!compare)recordPass(0);
++            else for(int side=1;side>=0;--side) {
++                auto& image=occlusionImages[static_cast<std::size_t>(side)];
++                if(image.size<bytes) {Destroy(image);CreateBuffer(image,bytes,VK_BUFFER_USAGE_TRANSFER_DST_BIT,hostFlags,true);}
++                occlusionSkip=side==1;recordPass(0);occlusionSkip=false;
++                VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={options.width,options.height,1};
++                VkMemoryBarrier flush{};flush.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++                flush.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;flush.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
++                vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&flush,0,nullptr,0,nullptr);
++                vkCmdCopyImageToBuffer(commands,color.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,image.buffer,1,&copy);
++                flush.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;flush.dstAccessMask=VK_ACCESS_HOST_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++                vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,0,1,&flush,0,nullptr,0,nullptr);
++            }
++            occlusionCompared=compare;
++        } else recordPass(id);
++        visited[index]=2;
+         if(sampleGpuTargets) {
+             Require(timestampCount<timestampTargetIds.size(),"GPU target timing exceeds its query pool");
+             timestampTargetIds[timestampCount]=id;

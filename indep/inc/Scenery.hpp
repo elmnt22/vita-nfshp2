@@ -179,6 +179,7 @@ public:
         std::int32_t worldFrames,bool emitGeometry=true,AsyncCapture* async=nullptr);
 private:
     struct SectionStorage;
+    struct Visibility;
 
     // Render() is consumed serially by PAL's ten-view scene scheduler. Keep
     // transient CPU culling/draw lists attached to the live track instead of
@@ -258,6 +259,8 @@ private:
     std::uint32_t journalViews_{};
     EditorMarkerResources* models_;
     std::vector<std::unique_ptr<SectionStorage>> sections_;
+    std::unique_ptr<Visibility> visibility_; // null: draw everything
+    std::uint32_t signature_{2166136261u}; // of the authored placement
     std::vector<ScenerySection*> sectionIndex_;
     std::vector<SectionStorage*> sectionStorageByNumber_;
     std::vector<ScenerySection*> loadedSections_;

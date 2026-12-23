@@ -273,6 +273,73 @@ struct SceneryResources::SectionStorage {
     std::vector<uint8_t> header;
 };
 
+// Precomputed scenery visibility (scenery_vis/<signature>.bin, made by the PC
+// baker; docs/SCENERY_VISIBILITY.md). Per 16-unit camera cell and height range:
+// one bit per scenery instance that other fixed scenery hides from everywhere in
+// that cell. The signature covers the authored placement, so a list can never be
+// applied to other scenery. No file, no cell, or a zoomed or steep camera: draw
+// everything.
+struct SceneryResources::Visibility {
+    static constexpr std::uint32_t Magic=0x32534956u; // VIS2
+    struct Cell {std::int32_t x,y;float low,high;std::uint32_t first,count;};
+    struct Entry {std::uint16_t section,words;std::uint32_t offset;};
+    float size{};std::vector<Cell> cells;std::vector<Entry> entries;std::vector<std::uint32_t> bits;
+    std::uint64_t views{},listed{};std::atomic<std::uint64_t> dropped{0};
+    static std::unique_ptr<Visibility> Load(std::uint32_t signature)
+    {
+        std::vector<std::string> folders;
+#if defined(__vita__)
+        if(std::FILE* off=std::fopen("ux0:data/NFSHP2/scenery_vis_off.txt","rb")) {std::fclose(off);return nullptr;}
+        folders={"ux0:data/NFSHP2/scenery_vis/","app0:scenery_vis/"};
+#else
+        if(const char* folder=std::getenv("HP2_SCENERY_VIS"))folders.push_back(std::string(folder)+"/");
+#endif
+        char text[96];
+        for(const auto& folder:folders) {
+            char name[16];std::snprintf(name,sizeof(name),"%08x.bin",static_cast<unsigned>(signature));
+            const std::unique_ptr<std::FILE,int(*)(std::FILE*)> file(std::fopen((folder+name).c_str(),"rb"),&std::fclose);
+            if(!file)continue;
+            std::unique_ptr<Visibility> list;
+            try {list=Read(file.get(),signature);} catch(const std::bad_alloc&) {}
+            std::snprintf(text,sizeof(text),"signature=%08x valid=%d cells=%u bytes=%u",static_cast<unsigned>(signature),list ? 1:0,
+                list ? static_cast<unsigned>(list->cells.size()):0u,list ? static_cast<unsigned>(list->bits.size()*4+
+                list->entries.size()*sizeof(Entry)+list->cells.size()*sizeof(Cell)):0u);
+            platform::RecordSessionEvent("render.scenery_vis_file",text);
+            return list;
+        }
+        std::snprintf(text,sizeof(text),"signature=%08x none",static_cast<unsigned>(signature));
+        platform::RecordSessionEvent("render.scenery_vis_file",text);
+        return nullptr;
+    }
+    const Cell* Find(const CarCinematicViewFrame& camera) const noexcept
+    {
+        // Baked at the pixel density of the player's cameras (13020 and up).
+        if(camera.fieldOfView<13000 || !(std::fabs(camera.forward[2])<0.35f) ||
+            !(std::fabs(camera.eye[0])<100000.0f) || !(std::fabs(camera.eye[1])<100000.0f))return nullptr;
+        const auto x=static_cast<std::int32_t>(std::floor(camera.eye[0]/size)),y=static_cast<std::int32_t>(std::floor(camera.eye[1]/size));
+        auto at=std::lower_bound(cells.begin(),cells.end(),std::make_pair(x,y),[](const Cell& cell,const std::pair<std::int32_t,std::int32_t>& key) {
+            return cell.x!=key.first ? cell.x<key.first:cell.y<key.second;});
+        for(;at!=cells.end() && at->x==x && at->y==y;++at)
+            if(camera.eye[2]>=at->low && camera.eye[2]<=at->high)return &*at;
+        return nullptr;
+    }
+private:
+    static std::unique_ptr<Visibility> Read(std::FILE* file,std::uint32_t signature)
+    {
+        struct Header {std::uint32_t magic,signature,cells,entries,words;float size;} head{};
+        if(std::fread(&head,sizeof(head),1,file)!=1 || head.magic!=Magic || head.signature!=signature ||
+            !(head.size>=1.0f && head.size<=1024.0f) || !head.cells || head.cells>65536u || head.entries>1048576u || head.words>4194304u)return nullptr;
+        auto list=std::make_unique<Visibility>();list->size=head.size;
+        list->cells.resize(head.cells);list->entries.resize(head.entries);list->bits.resize(head.words);
+        const auto read=[&](void* out,std::size_t bytes) {return !bytes || std::fread(out,1,bytes,file)==bytes;};
+        if(!read(list->cells.data(),list->cells.size()*sizeof(Cell)) || !read(list->entries.data(),list->entries.size()*sizeof(Entry)) ||
+            !read(list->bits.data(),list->bits.size()*4))return nullptr;
+        for(const auto& cell:list->cells)if(cell.first>list->entries.size() || cell.count>list->entries.size()-cell.first)return nullptr;
+        for(const auto& entry:list->entries)if(entry.offset>list->bits.size() || entry.words>list->bits.size()-entry.offset)return nullptr;
+        return list;
+    }
+};
+
 SceneryResources::SceneryResources(const std::vector<std::uint8_t>& bundle,
     EditorMarkerResources& modelResources,bool reverse)
     :models_(&modelResources)
@@ -358,6 +425,9 @@ SceneryResources::SceneryResources(const std::vector<std::uint8_t>& bundle,
             Require(!sectionIndex_[section.number],"Scenery section number repeats");
             storage->models.resize(models.size/40u);
             storage->instances.resize((instances.endOffset-first)/48u);
+            const auto sign=[&](std::uint32_t word) {signature_=(signature_^word)*16777619u;};
+            sign(section.number);sign(static_cast<std::uint32_t>(storage->instances.size()));
+            for(std::size_t at=first;at<instances.endOffset;at+=4)sign(ReadU32(bundle.data()+at));
             for(size_t index=0;index<storage->models.size();++index){
                 const auto* data=bundle.data()+models.payloadOffset+index*40u;
                 for(size_t level=0;level<3;++level){
@@ -466,6 +536,7 @@ SceneryResources::SceneryResources(const std::vector<std::uint8_t>& bundle,
     }
     native_.sections=sectionIndex_.data();native_.sectionCount=sectionIndex_.size();
     native_.loadedSections=loadedSections_.data();native_.loadedSectionCount=loadedSections_.size();
+    visibility_=Visibility::Load(signature_);
 }
 
 SceneryResources::~SceneryResources()
@@ -838,12 +909,36 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
     // Approved visual cut (2026-11-25): projected scenery pixel size scale
     // below retail (1 = retail): earlier LOD steps and pixel-size culling.
     const float pixelCut=viewId==3 ? hp2::ecstasySceneryPixelCut[1]:hp2::ecstasySceneryPixelCut[0];
+    // Main view and rear-view mirror (possibly on its helper thread: read only).
+    const Visibility::Cell* visibleCell=visibility_ && (viewId==1 || viewId==3) ? visibility_->Find(camera):nullptr;
+    if(visibility_ && viewId==1 && !async) {
+        if(visibleCell)++visibility_->listed;
+        if(++visibility_->views==600) {
+            char text[96];std::snprintf(text,sizeof(text),"views=600 listed=%llu dropped_per_view=%.1f",
+                static_cast<unsigned long long>(visibility_->listed),static_cast<double>(visibility_->dropped.exchange(0))/600.0);
+            platform::RecordSessionEvent("render.scenery_vis",text);visibility_->views=visibility_->listed=0;
+        }
+    }
     const auto prepareSection=[&](const SectionStorage& storage,std::size_t ordinal,std::int32_t rootClip,
         std::vector<RenderDraw>& output,std::vector<RenderNode>& stack,std::vector<RenderNode>& nodeLeaves,
         std::vector<std::uint8_t>& nearState,std::size_t& visited,
         std::array<std::size_t,3>& lods) {
         const auto& section=storage.native;
         const bool extendedSection=ordinal>=sourceSections;
+        const std::uint32_t* hidden=nullptr;std::size_t hiddenCount=0,droppedHere=0;
+        if(visibleCell) {
+            const auto* entry=visibility_->entries.data()+visibleCell->first;const auto* end=entry+visibleCell->count;
+            while(entry!=end && entry->section!=section.number)++entry;
+            if(entry!=end) {hidden=visibility_->bits.data()+entry->offset;hiddenCount=std::size_t(entry->words)*32u;}
+        }
+        const auto isHidden=[&](std::size_t index) {
+            if(index>=hiddenCount || !((hidden[index>>5]>>(index&31u))&1u))return false;
+            ++droppedHere;return true;
+        };
+        struct DropCount {
+            Visibility* owner;const std::size_t& count;
+            ~DropCount() {if(count)owner->dropped.fetch_add(count,std::memory_order_relaxed);}
+        } dropCount{visibility_.get(),droppedHere};
         const auto drawInstance=[&](std::size_t index,std::int32_t inheritedClip) {
             Require(index<section.instanceCount,"Scenery tree leaf leaves its retained instance array");
             const auto& instance=section.instances[index];
@@ -994,6 +1089,7 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
                 for(std::int32_t child=0;child<node.count;++child) {
                     const auto value=node.children[child];
                     if(value>=0) {
+                        if(isHidden(static_cast<std::size_t>(value)))continue;
                         leaves.push_back({static_cast<std::size_t>(value),clip});
                         HP2_PREFETCH(section.instances+value);
                     }
@@ -1040,7 +1136,7 @@ void SceneryResources::Render(const CarCinematicScreen& view,EcstasyFrame& frame
             Require(node.count>=0 && node.count<=5,"Scenery tree node exceeds its five authored children");
             for(std::int32_t child=0;child<node.count;++child) {
                 const auto value=node.children[child];
-                if(value>=0)drawInstance(static_cast<std::size_t>(value),clip);
+                if(value>=0) {if(!isHidden(static_cast<std::size_t>(value)))drawInstance(static_cast<std::size_t>(value),clip);}
                 else stack.push_back({static_cast<std::size_t>(-static_cast<std::int32_t>(value)),clip});
             }
         }
