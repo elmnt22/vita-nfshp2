@@ -55,7 +55,7 @@ if(HP2_VITA_GL AND HP2_VITA_GXM)
     target_sources(NFSHP2 PRIVATE src/vita/gxm/hp2gxm.cpp)
 endif()
 target_compile_options(NFSHP2 PRIVATE -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard)
-target_link_libraries(NFSHP2 PRIVATE -Wl,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv
+target_link_libraries(NFSHP2 PRIVATE -Wl,--wrap=__cxa_throw -Wl,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv
     -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign -Wl,--wrap=free -Wl,--wrap=malloc_usable_size
     -Wl,--start-group NFSHP2Engine NFSHP2Core ${HP2_VITA_GL_LIBS} -Wl,--end-group
     SceCtrl_stub ScePower_stub SceAppUtil_stub SceSysmodule_stub

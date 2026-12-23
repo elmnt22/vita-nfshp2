@@ -25,7 +25,7 @@ int crashApi;          // 2: v0.3 exception handlers, 1: pre-0.3 abort handler, 
 volatile int claimed;
 volatile int passthrough;
 bool watchdogDump;
-char record[4096];
+char record[6144];
 int recordSize;
 SceKernelThreadInfo threadInfo;
 
@@ -39,6 +39,13 @@ void PutHex(std::uint32_t v)
     PutStr(text);
 }
 void PutReg(const char* name, std::uint32_t v) { PutStr(name); PutStr("="); PutHex(v); PutStr(" "); }
+
+// Where the latest C++ exception was thrown: the thrower's return address and
+// the stack words above it. By the time an error is caught and recorded, its
+// own frames are gone. Written at each throw, printed by Fatal.
+std::uint32_t throwLr, throwThread, throwSp;
+std::uint32_t throwWords[128];
+int throwCount;
 
 void ReleaseAll()
 {
@@ -164,6 +171,15 @@ void Fatal(const char* msg)
         }
         PutStr("\n");
     }
+    if (throwLr) {
+        PutStr("last throw: "); PutReg("lr", throwLr); PutReg("thread", throwThread); PutReg("sp", throwSp);
+        PutStr("\n");
+        for (int i = 0; i < throwCount; ++i) {
+            PutHex(throwWords[i]);
+            PutStr(i % 8 == 7 ? "\n" : " ");
+        }
+        PutStr("\n");
+    }
     WriteAndExit();
 }
 
@@ -216,3 +232,24 @@ bool Init(const char* dir, LogFn log)
     return false;
 }
 } // namespace vita_crash
+
+// Linked with --wrap=__cxa_throw (cmake/Vita.cmake).
+extern "C" [[noreturn]] void __real___cxa_throw(void*, void*, void (*)(void*));
+extern "C" [[noreturn]] void __wrap___cxa_throw(void* object, void* type, void (*destructor)(void*))
+{
+    using namespace vita_crash;
+    throwLr = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(__builtin_return_address(0)));
+    throwThread = static_cast<std::uint32_t>(sceKernelGetThreadId());
+    throwSp = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0))) & ~3u;
+    SceKernelThreadInfo info{};
+    info.size = sizeof(info);
+    throwCount = 0;
+    if (sceKernelGetThreadInfo(static_cast<SceUID>(throwThread), &info) >= 0) {
+        const auto low = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info.stack));
+        const auto high = low + static_cast<std::uint32_t>(info.stackSize);
+        if (throwSp >= low && throwSp < high)
+            for (; throwCount < 128 && throwSp + 4 * throwCount + 4 <= high; ++throwCount)
+                throwWords[throwCount] = reinterpret_cast<const std::uint32_t*>(static_cast<std::uintptr_t>(throwSp))[throwCount];
+    }
+    __real___cxa_throw(object, type, destructor);
+}

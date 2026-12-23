@@ -1585,7 +1585,12 @@ int main(int, char**)
         host.BindClock(application.Clock());
         // Watchdog: when no frame completes for 3 s, log both threads' stages.
         static std::atomic<bool> watchdogStop{false};
-        std::thread watchdog([&log] {
+        std::thread watchdog;
+        // An error that leaves the game must be recorded here: unwinding past
+        // the running watchdog thread would end in a bare std::terminate and
+        // lose the message (issue #10).
+        try {
+        watchdog = std::thread([&log] {
             unsigned last = g_framesDone.load(); int quiet = 0; unsigned recoveries = 0;
             while (!watchdogStop.load()) {
                 sceKernelDelayThread(1000000);
@@ -1623,6 +1628,15 @@ int main(int, char**)
         hp2::nativeRenderDrainHook = nullptr; g_host = nullptr;
         host.StopRenderThread();
 #endif
+        } catch (const std::exception& error) {
+            log.Line("vita.fatal", error.what());
+            log.Flush();
+            vita_crash::Fatal(error.what());
+        } catch (...) {
+            log.Line("vita.fatal", "non-standard exception");
+            log.Flush();
+            vita_crash::Fatal("non-standard exception");
+        }
         watchdogStop = true; watchdog.join();
     } catch (const std::exception& error) {
         log.Line("vita.fatal", error.what());
