@@ -6170,6 +6170,11 @@ void EcstasyFrame::BeginNextFrame()
         animatedStrips_.empty() && liveParticleGroups_==0 && !textureAnimationResources_ &&
         liveInstances_==0 && liveProjections_==0 && !lastProjection_,
         "Completed graphics frame still owns a submitted borrower");
+    // The pool is keyed by the models' own strips: once a track or the menus
+    // unload, copies for the retired models would otherwise stay for good.
+    if(const auto epoch=ecstasyResidentResetEpoch.load(std::memory_order_acquire);epoch!=posedStripEpoch_) {
+        posedStripEpoch_=epoch;posedStripPool_.clear();posedStripPooled_=0;
+    }
     reusedOpaqueSceneryStrips_=0;carShadowCaptureMilliseconds_={};
     zWriteEnabled_=true;dashboardProjection_=false;inGameMaterials_=false;pendingAlphaBegin_=0;nextAlphaGroup_=0;nextFeedbackGroup_=0;
     displayTranslation_={};sourceDisplayExtent_={};textureTime_=0;

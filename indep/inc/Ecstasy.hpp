@@ -1309,6 +1309,7 @@ private:
     std::unordered_map<const EditorMarkerSolidGeometry::Strip*,
         std::vector<std::unique_ptr<EditorMarkerSolidGeometry::Strip>>> posedStripPool_;
     std::size_t posedStripPooled_{};
+    std::uint64_t posedStripEpoch_{};
     std::vector<std::unique_ptr<EditorMarkerSolidGeometry::Strip>> preposedScratch_;
     std::unique_ptr<EditorMarkerSolidGeometry::Strip> TakePosedStrip(const EditorMarkerSolidGeometry::Strip& source);
     void ReturnPosedStrip(std::unique_ptr<EditorMarkerSolidGeometry::Strip>& strip) noexcept;
