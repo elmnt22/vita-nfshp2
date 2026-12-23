@@ -1211,7 +1211,9 @@ GlProgram& EcstasyVulkanDevice::Storage::Program(std::uint32_t key)
     static bool warmed=false;
     if(!warmed) {
         warmed=true;
-        for(std::uint32_t known:{0x004u,0x314u,0x304u,0x00cu,0x014u}) {
+        // 704/714: race solids; 414/40c: first drawn at GO (~90 ms there on
+        // 2026-12-23); c04: reduced-resolution smoke.
+        for(std::uint32_t known:{0x004u,0x314u,0x304u,0x00cu,0x014u,0x704u,0x714u,0x414u,0x40cu,0xc04u}) {
             if(ecstasyInstancing && (known&0x100u))known|=0x1000u;
             if(known!=key)Program(known);
         }
