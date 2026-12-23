@@ -1471,7 +1471,7 @@ void EcstasyVulkanDevice::Storage::Gather(const EcstasyFrame& frame,
                 (4.0*static_cast<double>(options.width)*options.height);
             auto& coverage=nativeParticleCoverage[destination==0 ? 0:1];
             const bool mirrorCulled=ecstasyParticleMirrorCull && destination!=0 && destination==nativeMirrorTargetId;
-            const bool fade=ecstasyParticleNearFadeEnd>ecstasyParticleNearFadeStart && ecstasyParticleNearFadeStart>0.0f;
+            const bool fade=!ecstasyParticleFadeHold.load(std::memory_order_relaxed) && ecstasyParticleNearFadeEnd>ecstasyParticleNearFadeStart && ecstasyParticleNearFadeStart>0.0f;
             if(!mirrorCulled)for(const auto& quad:*draw.particleGroup) {
                 float fadeScale=1.0f;
                 {

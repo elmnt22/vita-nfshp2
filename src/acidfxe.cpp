@@ -178,7 +178,10 @@ WorldParticleGroup* acquireParticleGroup(WorldParticleSystem& system,
         group->emitter == &emitter && group->car == car) return group;
     if (system.freePool) {
         group = system.freePool->groups;
-        if (!group) return nullptr;
+        // PAL127920..12796C: with every group in use the emitter continues in
+        // the slot it used last, whoever owns that slot now. Emission stops
+        // only for an emitter that never had one.
+        if (!group) return emitter.particleGroup && emitter.particleGroup->occupied ? emitter.particleGroup : nullptr;
         system.freePool->groups = group->next;
     } else {
         group = nullptr;
@@ -455,11 +458,11 @@ void worldParticlesDisposeGroup(WorldParticleSystem* system, WorldParticleGroup*
     else system->firstGroup = group->next;
     if (group->next) group->next->previous = group->previous;
     else system->lastGroup = group->previous;
+    // PAL12A258 leaves the emitter's group cell (+20) alone: a full pool
+    // reuses that slot. The generation tells a retired slot from its own group.
     if (group->emitter && group->emitter->particleGroup == group &&
-        group->emitter->particleGroupGeneration == group->generation) {
-        group->emitter->particleGroup = nullptr;
+        group->emitter->particleGroupGeneration == group->generation)
         group->emitter->particleGroupGeneration = 0;
-    }
     group->emitter = nullptr;
     group->occupied = 0;
     group->previous = nullptr;

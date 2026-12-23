@@ -221,6 +221,9 @@ double ecstasyQuarterResMinScreens=10.0; // 0 disables (Vita quarterres_off.txt)
 // particle quads covering more than Start of their viewport fade out, reaching
 // zero (skipped) at End; particles are not drawn into the rear-view mirror.
 float ecstasyParticleNearFadeStart=0.15f,ecstasyParticleNearFadeEnd=0.45f; // Vita particle_fade.txt "S E" (0 0 = off)
+// The burnout cloud at the start line is meant to swallow the camera: the world
+// step holds the fade off from the countdown until 3 s after GO.
+std::atomic<bool> ecstasyParticleFadeHold{false};
 int ecstasyParticleMirrorCull=1; // Vita particle_mirror_on.txt = 0
 int nativeMirrorTargetId=-1;
 // Diagnostic: per-frame gather category split, logged for gathers over the threshold (Vita gather_detail.txt "<ms>").
